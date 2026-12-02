@@ -42,12 +42,31 @@ fn feed_page(ids: std::ops::Range<u32>, cursor: &str) -> MessagesPage {
     }
 }
 fn feed_loaded(app: &mut App, append: bool, page: MessagesPage) {
+    feed_result(app, append, Ok(page));
+}
+fn feed_result(app: &mut App, append: bool, result: Result<MessagesPage, CoreError>) {
     let _ = app.update(ConversationMsg::FeedLoaded {
         generation: app.generation,
         selection: Selection::Chat("a".into()),
         append,
-        result: Ok(page),
+        result,
     });
+}
+fn posts_loaded(
+    app: &mut App,
+    selection: &Selection,
+    append: bool,
+    result: Result<PostsPage, CoreError>,
+) {
+    let _ = app.update(ConversationMsg::PostsLoaded {
+        generation: app.generation,
+        selection: selection.clone(),
+        append,
+        result,
+    });
+}
+fn one_post() -> PostsPage {
+    serde_json::from_value(serde_json::json!({"replyChains":[{"id":"42","messages":[{"id":"42","version":0,"messageType":"RichText/Html","content":"Publication"}]}]})).unwrap()
 }
 /// At the bottom a long session keeps only the latest messages and "load more" restarts from the latest page; scrolled up, nothing is dropped.
 #[test]
@@ -1472,29 +1491,18 @@ fn numeric_csa_publications_reach_the_feed_and_failed_loads_have_a_retry_state()
         channel: "channel".into(),
     };
     *app.selected = Some(selection.clone());
-    let _ = app.update(Msg::from(ConversationMsg::PostsLoaded {
-        generation: 0,
-        selection: selection.clone(),
-        append: false,
-        result: Err("posts field replyChains[0].messages[0].version".into()),
-    }));
+    posts_loaded(
+        &mut app,
+        &selection,
+        false,
+        Err("posts field replyChains[0].messages[0].version".into()),
+    );
     assert!(app.conv.posts_error().is_some());
     assert!(app.conv.posts().is_empty());
-    let page:PostsPage=serde_json::from_value(serde_json::json!({"replyChains":[{"id":"42","messages":[{"id":"42","version":0,"messageType":"RichText/Html","content":"Publication"}]}]})).unwrap();
-    let _ = app.update(Msg::from(ConversationMsg::PostsLoaded {
-        generation: 0,
-        selection: selection.clone(),
-        append: false,
-        result: Ok(page),
-    }));
+    posts_loaded(&mut app, &selection, false, Ok(one_post()));
     assert!(app.conv.posts_error().is_none());
     assert_eq!(app.conv.posts()[0].root().unwrap().content, "Publication");
-    let _ = app.update(Msg::from(ConversationMsg::PostsLoaded {
-        generation: 0,
-        selection,
-        append: false,
-        result: Err("Réseau indisponible".into()),
-    }));
+    posts_loaded(&mut app, &selection, false, Err("Réseau indisponible".into()));
     assert_eq!(app.conv.posts().len(), 1);
     assert!(app.conv.posts_error().is_some());
 }
