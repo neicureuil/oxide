@@ -1,6 +1,6 @@
 cask "oxide" do
-  version "0.12.0"
-  sha256 "fa7a5dded9f91464ff198c52ce8f19f114f63240af39e6f429bdccbd72c54214"
+  version "0.13.0"
+  sha256 "824b76f6d014bf8715aef817d33ff8b8399e61ddaf3c6806d68819b6ddcab39c"
 
   url "https://github.com/neicureuil/oxide/releases/download/v#{version}/Oxide-#{version}.zip"
   name "Oxide"
