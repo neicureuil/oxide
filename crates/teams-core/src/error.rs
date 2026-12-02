@@ -5,7 +5,7 @@ use teams_auth::AuthError;
 pub(crate) enum CoreError {
     /// Signing in again is the only way forward.
     SessionExpired(String),
-    /// Microsoft could not be reached: no network, or a timeout.
+    /// Microsoft could not be reached: no network, a timeout, or a request that got no valid answer.
     Offline(String),
     RateLimited {
         retry_after_secs: u64,
@@ -24,9 +24,14 @@ impl CoreError {
                 message,
             },
             Error::Auth(auth) if expired(auth) => Self::SessionExpired(message),
-            Error::Http(e) if e.is_connect() || e.is_timeout() => Self::Offline(message),
+            // Covers connect failures, and a pooled connection that died during sleep.
+            Error::Http(e) if e.is_timeout() || e.is_request() => Self::Offline(message),
             _ => Self::Other(message),
         }
+    }
+    /// Microsoft could not be reached.
+    pub fn is_offline(&self) -> bool {
+        matches!(self, Self::Offline(_))
     }
     pub fn message(&self) -> &str {
         match self {
@@ -124,6 +129,24 @@ mod tests {
             .await
             .unwrap_err();
         let error = CoreError::from(teams_chat::Error::from(refused));
+        assert!(matches!(error, CoreError::Offline(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_connection_closed_before_any_answer_is_offline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            drop(socket);
+        });
+        let closed = teams_auth::net::client()
+            .get(format!("http://{address}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(!closed.is_connect(), "{closed:?}");
+        let error = CoreError::from(teams_chat::Error::from(closed));
         assert!(matches!(error, CoreError::Offline(_)), "{error:?}");
     }
 }

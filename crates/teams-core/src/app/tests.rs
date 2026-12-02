@@ -42,12 +42,90 @@ fn feed_page(ids: std::ops::Range<u32>, cursor: &str) -> MessagesPage {
     }
 }
 fn feed_loaded(app: &mut App, append: bool, page: MessagesPage) {
+    feed_result(app, append, Ok(page));
+}
+fn feed_result(app: &mut App, append: bool, result: Result<MessagesPage, CoreError>) {
     let _ = app.update(ConversationMsg::FeedLoaded {
         generation: app.generation,
         selection: Selection::Chat("a".into()),
         append,
-        result: Ok(page),
+        result,
     });
+}
+fn posts_loaded(
+    app: &mut App,
+    selection: &Selection,
+    append: bool,
+    result: Result<PostsPage, CoreError>,
+) {
+    let _ = app.update(ConversationMsg::PostsLoaded {
+        generation: app.generation,
+        selection: selection.clone(),
+        append,
+        result,
+    });
+}
+fn one_post() -> PostsPage {
+    serde_json::from_value(serde_json::json!({"replyChains":[{"id":"42","messages":[{"id":"42","version":0,"messageType":"RichText/Html","content":"Publication"}]}]})).unwrap()
+}
+fn offline<T>() -> Result<T, CoreError> {
+    Err(CoreError::Offline("offline".into()))
+}
+fn replies_loaded(
+    app: &mut App,
+    selection: &Selection,
+    append: bool,
+    result: Result<RepliesPage, CoreError>,
+) {
+    let _ = app.update(ConversationMsg::RepliesLoaded {
+        generation: app.generation,
+        selection: selection.clone(),
+        post: "42".into(),
+        append,
+        result,
+    });
+}
+/// A refresh cut off by the network leaves what is shown and no banner: the next tick retries it.
+#[test]
+fn an_offline_feed_refresh_shows_no_banner_over_loaded_messages() {
+    let mut app = App::empty();
+    *app.chats = vec![serde_json::from_value(serde_json::json!({"id": "a"})).unwrap()];
+    let _ = app.update(Msg::Select(Selection::Chat("a".into())));
+    feed_result(&mut app, false, offline());
+    assert!(app.error.is_some(), "nothing shown yet: the failure is told");
+    *app.error = None;
+    feed_loaded(&mut app, false, feed_page(0..3, ""));
+    feed_result(&mut app, false, offline());
+    assert!(app.error.is_none());
+    assert_eq!(app.conv.messages().len(), 3);
+    feed_result(&mut app, true, offline());
+    assert!(app.error.is_some(), "loading older messages is asked for: its failure is told");
+    *app.error = None;
+    feed_result(&mut app, false, Err(CoreError::Other("refused".into())));
+    assert!(app.error.is_some(), "other failures are still told");
+}
+#[test]
+fn an_offline_workspace_refresh_shows_no_banner_over_loaded_chats_or_teams() {
+    let mut app = App::empty();
+    let _ = app.update(Msg::WorkspaceLoaded(0, offline()));
+    assert!(app.error.is_some(), "nothing shown yet: the failure is told");
+    *app.error = None;
+    *app.teams_problem = None;
+    app.teams.push(Team {
+        id: "team".into(),
+        ..Default::default()
+    });
+    let _ = app.update(Msg::WorkspaceLoaded(0, offline()));
+    assert!(app.error.is_none());
+    assert!(app.teams_problem.is_none());
+    app.teams.clear();
+    *app.chats = vec![serde_json::from_value(serde_json::json!({"id": "a"})).unwrap()];
+    let _ = app.update(Msg::WorkspaceLoaded(0, offline()));
+    assert!(app.error.is_none());
+    assert!(app.teams_problem.is_none());
+    assert_eq!(app.chats.len(), 1);
+    let _ = app.update(Msg::WorkspaceLoaded(0, Err(CoreError::Other("refused".into()))));
+    assert!(app.error.is_some(), "other failures are still told");
 }
 /// At the bottom a long session keeps only the latest messages and "load more" restarts from the latest page; scrolled up, nothing is dropped.
 #[test]
@@ -1472,31 +1550,52 @@ fn numeric_csa_publications_reach_the_feed_and_failed_loads_have_a_retry_state()
         channel: "channel".into(),
     };
     *app.selected = Some(selection.clone());
-    let _ = app.update(Msg::from(ConversationMsg::PostsLoaded {
-        generation: 0,
-        selection: selection.clone(),
-        append: false,
-        result: Err("posts field replyChains[0].messages[0].version".into()),
-    }));
+    posts_loaded(
+        &mut app,
+        &selection,
+        false,
+        Err("posts field replyChains[0].messages[0].version".into()),
+    );
     assert!(app.conv.posts_error().is_some());
     assert!(app.conv.posts().is_empty());
-    let page:PostsPage=serde_json::from_value(serde_json::json!({"replyChains":[{"id":"42","messages":[{"id":"42","version":0,"messageType":"RichText/Html","content":"Publication"}]}]})).unwrap();
-    let _ = app.update(Msg::from(ConversationMsg::PostsLoaded {
-        generation: 0,
-        selection: selection.clone(),
-        append: false,
-        result: Ok(page),
-    }));
+    posts_loaded(&mut app, &selection, false, Ok(one_post()));
     assert!(app.conv.posts_error().is_none());
     assert_eq!(app.conv.posts()[0].root().unwrap().content, "Publication");
-    let _ = app.update(Msg::from(ConversationMsg::PostsLoaded {
-        generation: 0,
-        selection,
-        append: false,
-        result: Err("Réseau indisponible".into()),
-    }));
+    posts_loaded(&mut app, &selection, false, Err("Réseau indisponible".into()));
     assert_eq!(app.conv.posts().len(), 1);
     assert!(app.conv.posts_error().is_some());
+}
+#[test]
+fn an_offline_posts_refresh_shows_no_banner_over_loaded_posts_and_replies() {
+    let mut app = App::empty();
+    let selection = Selection::Channel {
+        team: "team".into(),
+        channel: "channel".into(),
+    };
+    *app.selected = Some(selection.clone());
+    posts_loaded(&mut app, &selection, false, offline());
+    assert!(app.conv.posts_error().is_some(), "nothing shown yet: the failure is told");
+    assert!(app.error.is_some());
+    *app.error = None;
+    posts_loaded(&mut app, &selection, false, Ok(one_post()));
+    posts_loaded(&mut app, &selection, false, offline());
+    assert_eq!(app.conv.posts().len(), 1);
+    assert!(app.conv.posts_error().is_none());
+    assert!(app.error.is_none());
+    posts_loaded(&mut app, &selection, true, offline());
+    assert!(app.error.is_some(), "loading older posts is asked for: its failure is told");
+    *app.error = None;
+    let _ = app.update(ConversationMsg::OpenReply("42".into()));
+    replies_loaded(&mut app, &selection, false, offline());
+    assert!(app.error.is_some(), "no reply shown yet: the failure is told");
+    *app.error = None;
+    let page: RepliesPage = serde_json::from_value(serde_json::json!({"messages":[{"id":"43","messageType":"RichText/Html","content":"Reply"}]})).unwrap();
+    replies_loaded(&mut app, &selection, false, Ok(page));
+    replies_loaded(&mut app, &selection, false, offline());
+    assert_eq!(app.conv.replies().len(), 1);
+    assert!(app.error.is_none());
+    replies_loaded(&mut app, &selection, true, offline());
+    assert!(app.error.is_some(), "loading older replies is asked for: its failure is told");
 }
 #[test]
 fn participant_warnings_do_not_replace_other_errors_and_refresh_clears_stale_banner() {
