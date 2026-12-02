@@ -1599,6 +1599,7 @@ impl App {
                             return Task::batch([select, resolve]);
                         }
                     }
+                    Err(e) if e.is_offline() && !(self.chats.is_empty() && self.teams.is_empty()) => {}
                     Err(e) => {
                         let e = String::from(e);
                         *self.teams_problem = Some(e.clone());

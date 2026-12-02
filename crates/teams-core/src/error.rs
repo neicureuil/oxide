@@ -29,6 +29,10 @@ impl CoreError {
             _ => Self::Other(message),
         }
     }
+    /// Microsoft could not be reached.
+    pub fn is_offline(&self) -> bool {
+        matches!(self, Self::Offline(_))
+    }
     pub fn message(&self) -> &str {
         match self {
             Self::SessionExpired(m) | Self::Offline(m) | Self::Other(m) => m,

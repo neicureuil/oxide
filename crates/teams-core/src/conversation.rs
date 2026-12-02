@@ -73,7 +73,7 @@ pub(crate) enum ConversationMsg {
         selection: Selection,
         post: String,
         append: bool,
-        result: Result<RepliesPage, String>,
+        result: Result<RepliesPage, CoreError>,
     },
     SubjectChanged(String),
     SetImportance(Importance),
@@ -509,6 +509,7 @@ impl ConversationState {
                         }
                         Task::done(Msg::FeedMerged(selection))
                     }
+                    Err(e) if e.is_offline() && !append && !self.messages.is_empty() => Task::none(),
                     Err(e) => Task::done(Msg::ShowError(e.into())),
                 }
             }
@@ -550,6 +551,7 @@ impl ConversationState {
                             Task::done(Msg::FeedMerged(selection.clone()))
                         }
                     }
+                    Err(e) if e.is_offline() && !append && !self.posts.is_empty() => Task::none(),
                     Err(e) => {
                         let e = String::from(e);
                         *self.posts_error = Some(e.clone());
@@ -610,7 +612,8 @@ impl ConversationState {
                         }
                         Task::none()
                     }
-                    Err(e) => Task::done(Msg::ShowError(e)),
+                    Err(e) if e.is_offline() && !append && !self.replies.is_empty() => Task::none(),
+                    Err(e) => Task::done(Msg::ShowError(e.into())),
                 }
             }
             M::SubjectChanged(value) => {
@@ -970,7 +973,7 @@ impl ConversationState {
                 let result = client
                     .channel_replies(&team, &channel, &post, cursor.as_deref())
                     .await
-                    .map_err(|e| e.to_string());
+                    .map_err(CoreError::from);
                 (post, result)
             },
             move |(post, result)| {
