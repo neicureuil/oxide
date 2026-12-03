@@ -1787,3 +1787,40 @@ fn apps_and_channels_get_square_avatars_people_and_groups_round_ones() {
         view::AvatarShape::Round
     );
 }
+/// A message saved or deleted while a refresh is out: that refresh may have been answered before it.
+#[tokio::test]
+async fn a_reload_asked_for_during_a_load_runs_once_that_load_ends() {
+    let mut h = super::harness::Harness::demo();
+    h.until("feed", |a| a.selected.is_some() && !a.conv.messages().is_empty() && !a.conv.loading()).await;
+    let selection = h.app.selected.clone().expect("a chat is open");
+    let in_flight = h.app.load_feed(false);
+    assert!(h.app.conv.loading());
+    let _ = h.app.update(Msg::from(ConversationMsg::Mutated {
+        generation: h.app.generation,
+        selection,
+        result: Ok(()),
+    }));
+    h.run(in_flight);
+    let (_, reload) = apply_until_feed_loaded(&mut h).await;
+    assert!(h.app.conv.loading(), "the reload asked for meanwhile starts");
+    h.run(reload);
+    let (append, _) = apply_until_feed_loaded(&mut h).await;
+    assert!(!append, "the queued reload refetches the latest page");
+}
+
+/// Applies incoming messages up to the next `FeedLoaded`, returning its `append` and its unrun follow-up.
+async fn apply_until_feed_loaded(h: &mut super::harness::Harness) -> (bool, Task<Msg>) {
+    loop {
+        let msg = h.rx.recv().await.expect("channel open");
+        let append = match &msg {
+            Msg::Conversation(ConversationMsg::FeedLoaded { append, .. }) => Some(*append),
+            _ => None,
+        };
+        let task = h.app.update(msg);
+        let Some(append) = append else {
+            h.run(task);
+            continue;
+        };
+        return (append, task);
+    }
+}

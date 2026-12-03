@@ -123,6 +123,8 @@ pub(crate) struct ConversationState {
     posts_error: Tracked<Option<String>, { feeds::CONVERSATION }>,
     feed_cursor: Tracked<Option<String>, { feeds::CONVERSATION }>,
     loading: Tracked<bool, { feeds::CONVERSATION }>,
+    /// A reload asked for during a load, whose answer may predate what prompted it.
+    reload_queued: bool,
     /// Older pages were asked for since the conversation opened, so the feed is not trimmed under the reader.
     paged: bool,
     /// Root post of the open thread.
@@ -166,6 +168,7 @@ impl ConversationState {
             posts_error,
             feed_cursor,
             loading,
+            reload_queued: _,
             paged: _,
             reply,
             replies,
@@ -405,6 +408,7 @@ impl ConversationState {
         *self.posts_error = None;
         *self.feed_cursor = None;
         *self.loading = false;
+        self.reload_queued = false;
         *self.loading_replies = false;
     }
     pub(super) fn begin_send(&mut self) {
@@ -493,7 +497,7 @@ impl ConversationState {
                     return Task::none();
                 }
                 *self.loading = false;
-                match result {
+                let merged = match result {
                     Ok(page) => {
                         let cursor = page.metadata.older_page_cursor();
                         if append || self.messages.is_empty() {
@@ -511,7 +515,8 @@ impl ConversationState {
                     }
                     Err(e) if e.is_offline() && !append && !self.messages.is_empty() => Task::none(),
                     Err(e) => Task::done(Msg::ShowError(e.into())),
-                }
+                };
+                Task::batch([merged, self.queued_reload(ctx)])
             }
             M::PostsLoaded {
                 selection,
@@ -563,7 +568,7 @@ impl ConversationState {
                 } else {
                     Task::none()
                 };
-                Task::batch([error, replies])
+                Task::batch([error, replies, self.queued_reload(ctx)])
             }
             M::MoreFeed => self.load_feed(ctx, true),
             M::OpenReply(post) => {
@@ -880,8 +885,16 @@ impl ConversationState {
         }
     }
 
+    fn queued_reload(&mut self, ctx: &Ctx) -> Task<Msg> {
+        if std::mem::take(&mut self.reload_queued) {
+            self.load_feed(ctx, false)
+        } else {
+            Task::none()
+        }
+    }
     pub(super) fn load_feed(&mut self, ctx: &Ctx, append: bool) -> Task<Msg> {
         if *self.loading {
+            self.reload_queued |= !append;
             return Task::none();
         }
         let (Some(client), Some(selection)) = (ctx.client.cloned(), ctx.selected.cloned()) else {
