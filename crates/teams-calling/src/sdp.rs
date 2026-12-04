@@ -629,6 +629,9 @@ pub fn answer_to_ngc(webrtc: &str, offer: &str, conference: bool) -> String {
                 section.payloads = offered.payloads.clone();
             }
         }
+        if section.kind == "x-data" && !section.rejected() {
+            x_data_answer(section);
+        }
         if offered.rejected() && !section.rejected() {
             section.port = "0".into();
             section.payloads = vec!["34".into()];
@@ -750,6 +753,22 @@ pub fn video_slots(ngc: &str) -> Vec<VideoSlot> {
         .collect()
 }
 
+/// Video lines the other side sends on, with whether each shows a screen: a 1:1 call has no mixer to ask.
+pub fn peer_videos(ngc: &str) -> Vec<(String, bool)> {
+    Sdp::parse(ngc)
+        .media
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.kind == "video" && !m.rejected() && m.sends())
+        .map(|(index, m)| {
+            let mid = m
+                .attr("mid")
+                .map_or_else(|| index.to_string(), str::to_owned);
+            (mid, m.attr("label") == Some(LABEL_SHARING))
+        })
+        .collect()
+}
+
 /// NGC blob from the service → SDP libwebrtc accepts; `local` (our own description) restores missing mids.
 pub fn from_ngc(ngc: &str, kind: Kind, local: Option<&str>) -> String {
     let mut sdp = Sdp::parse(ngc);
@@ -766,9 +785,20 @@ pub fn from_ngc(ngc: &str, kind: Kind, local: Option<&str>) -> String {
         .cloned();
     let mut any_streams = false;
     let renames = mid_renames(ngc, local);
+    let bundle = sdp
+        .session
+        .iter()
+        .find_map(|l| attr(l, "group")?.strip_prefix("BUNDLE "))
+        .map(str::to_owned);
 
     for (index, section) in sdp.media.iter_mut().enumerate() {
         let label = section.attr("label").map(str::to_owned);
+        // Before `mid_renames`: the group names the service's mids.
+        let bundled = section.kind == "x-data"
+            && bundle
+                .as_deref()
+                .zip(section.attr("mid"))
+                .is_some_and(|(group, mid)| group.split_whitespace().any(|m| m == mid));
         if let Some((_, fresh)) = section
             .attr("mid")
             .and_then(|mid| renames.iter().find(|(old, _)| old == mid))
@@ -783,19 +813,7 @@ pub fn from_ngc(ngc: &str, kind: Kind, local: Option<&str>) -> String {
             section.lines.push(format!("a=mid:{mid}"));
         }
         if section.kind == "x-data" {
-            // No data channel is offered: keep the line rejected.
-            section.kind = "application".into();
-            section.port = "0".into();
-            section.protocol = "UDP/DTLS/SCTP".into();
-            section.payloads = vec!["webrtc-datachannel".into()];
-            let mid = section.attr("mid").map(str::to_owned);
-            section.lines.clear();
-            section.lines.push("c=IN IP4 0.0.0.0".into());
-            if let Some(mid) = mid {
-                section.lines.push(format!("a=mid:{mid}"));
-            }
-            section.lines.push("a=sctp-port:5000".into());
-            section.lines.push("a=inactive".into());
+            data_channel(section, bundled, session_fingerprint.as_deref());
             continue;
         }
         section.protocol = if has_fingerprint {
@@ -868,13 +886,7 @@ pub fn from_ngc(ngc: &str, kind: Kind, local: Option<&str>) -> String {
         }
         section.remove_attr("cryptoscale");
 
-        // Candidates: IPv6 ones merged, MS TCP names back to `tcptype`.
-        let candidates: Vec<String> = section
-            .attrs("candidate")
-            .chain(section.attrs("x-candidate-ipv6"))
-            .filter_map(Candidate::parse)
-            .map(|c| format!("a=candidate:{}", c.into_webrtc().write()))
-            .collect();
+        let candidates = webrtc_candidates(section);
         section.retain(|l| !l.starts_with("a=candidate:"));
         section.lines.extend(candidates);
         section.remove_attr("rtcp");
@@ -959,6 +971,75 @@ pub fn from_ngc(ngc: &str, kind: Kind, local: Option<&str>) -> String {
     }
     sdp.rebuild_bundle();
     sdp.write()
+}
+
+/// Candidates: IPv6 ones merged, MS TCP names back to `tcptype`.
+fn webrtc_candidates(section: &Section) -> Vec<String> {
+    section
+        .attrs("candidate")
+        .chain(section.attrs("x-candidate-ipv6"))
+        .filter_map(Candidate::parse)
+        .map(|c| format!("a=candidate:{}", c.into_webrtc().write()))
+        .collect()
+}
+
+/// `a6`: libwebrtc's accepted data channel, described as the service's `x-data` line.
+fn x_data_answer(section: &mut Section) {
+    section.payloads = vec!["127".into(), "126".into()];
+    // `getNonOverlappingSsrc` draws from 2 up: 0 and 1 are reserved.
+    let ssrc = (uuid::Uuid::new_v4().as_u128() as u32).max(2);
+    section.insert_front(format!("a=x-ssrc-range:{ssrc}-{ssrc}"));
+    section.lines.extend([
+        "a=sendrecv".to_owned(),
+        "a=rtcp-mux".into(),
+        "a=rtpmap:127 x-data/90000".into(),
+        "a=rtpmap:126 rtx/90000".into(),
+        "a=fmtp:126 apt=127".into(),
+        "a=x-data-protocol:sctp".into(),
+    ]);
+}
+
+/// `c6`: the service's `x-data` line becomes an SCTP data channel, live only when bundled.
+fn data_channel(section: &mut Section, bundled: bool, session_fingerprint: Option<&str>) {
+    let live = bundled && !section.rejected();
+    section.kind = "application".into();
+    section.protocol = "UDP/DTLS/SCTP".into();
+    section.payloads = vec!["webrtc-datachannel".into()];
+    if !live {
+        section.port = "0".into();
+    }
+    let candidates = webrtc_candidates(section);
+    let kept = [
+        "mid",
+        "ice-ufrag",
+        "ice-pwd",
+        "ice-options",
+        "fingerprint",
+        "setup",
+    ];
+    let mut lines = vec!["c=IN IP4 0.0.0.0".to_owned()];
+    if live {
+        lines.extend(
+            section
+                .lines
+                .iter()
+                .filter(|l| kept.iter().any(|name| attr(l, name).is_some()))
+                .cloned(),
+        );
+        if let Some(fingerprint) = session_fingerprint
+            && section.attr("fingerprint").is_none()
+        {
+            lines.push(fingerprint.to_owned());
+        }
+        lines.extend(candidates);
+    } else {
+        lines.extend(section.attr("mid").map(|mid| format!("a=mid:{mid}")));
+    }
+    lines.push("a=sctp-port:5000".into());
+    if !live {
+        lines.push("a=inactive".into());
+    }
+    section.lines = lines;
 }
 
 #[cfg(test)]
@@ -1077,6 +1158,71 @@ mod tests {
         assert!(!ngc.contains("m=application"));
         let mixed = answer.replace("t=0 0\r\n", "t=0 0\r\na=extmap-allow-mixed\r\n");
         assert!(!answer_to_ngc(&mixed, offer, false).contains("extmap-allow-mixed"));
+    }
+
+    #[test]
+    fn a_bundled_data_line_is_accepted_as_an_sctp_data_channel() {
+        let offer = "v=0\r\no=- 1 1 IN IP4 10.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE audio_0 video_1 data_2\r\n\
+            m=audio 50004 RTP/SAVP 102\r\na=label:main-audio\r\na=ice-ufrag:u\r\na=ice-pwd:p\r\na=fingerprint:sha-256 AA\r\na=setup:passive\r\na=mid:audio_0\r\na=rtpmap:102 opus/48000/2\r\na=rtcp-mux\r\n\
+            m=video 50004 RTP/SAVP 107\r\na=label:main-video\r\na=mid:video_1\r\na=inactive\r\na=rtpmap:107 H264/90000\r\na=rtcp-mux\r\n\
+            m=x-data 3481 RTP/SAVP 127 126\r\na=x-ssrc-range:36966-37065\r\na=rtcp-rsize\r\na=label:data\r\na=ice-ufrag:u\r\na=ice-pwd:p\r\n\
+            a=candidate:1 1 UDP 2130706431 10.0.0.1 3481 typ host\r\na=fingerprint:sha-256 AA\r\na=setup:actpass\r\na=mid:data_2\r\n\
+            a=rtpmap:127 x-data/90000\r\na=rtpmap:126 rtx/90000\r\na=fmtp:126 apt=127\r\na=rtcp-mux\r\na=x-data-protocol: rtp sctp\r\n";
+        let data_line = |sdp: &str, kind: &str| -> Vec<String> {
+            let parsed = Sdp::parse(sdp);
+            let line = parsed.media.iter().find(|m| m.kind == kind).unwrap();
+            std::iter::once(line.m_line())
+                .chain(line.lines.iter().cloned())
+                .collect()
+        };
+        let webrtc = from_ngc(offer, Kind::Offer, None);
+        let data = data_line(&webrtc, "application");
+        assert_eq!(
+            data[0],
+            "m=application 3481 UDP/DTLS/SCTP webrtc-datachannel"
+        );
+        for line in [
+            "a=mid:data_2",
+            "a=sctp-port:5000",
+            "a=setup:actpass",
+            "a=ice-ufrag:u",
+        ] {
+            assert!(data.iter().any(|l| l == line), "{line} in {data:?}");
+        }
+        assert!(data.iter().any(|l| l.starts_with("a=candidate:1 1 UDP")));
+        assert!(
+            !data
+                .iter()
+                .any(|l| l.starts_with("a=x-") || l.starts_with("a=rtpmap"))
+        );
+        assert!(webrtc.contains("a=group:BUNDLE audio_0 video_1 data_2"));
+
+        let answer = "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE audio_0 video_1 data_2\r\n\
+            a=fingerprint:sha-256 BB\r\n\
+            m=audio 9 UDP/TLS/RTP/SAVPF 102\r\nc=IN IP4 0.0.0.0\r\na=mid:audio_0\r\na=sendrecv\r\na=rtpmap:102 opus/48000/2\r\na=ssrc:7 cname:c\r\n\
+            m=video 9 UDP/TLS/RTP/SAVPF 107\r\nc=IN IP4 0.0.0.0\r\na=mid:video_1\r\na=inactive\r\na=rtpmap:107 H264/90000\r\n\
+            m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=setup:active\r\na=mid:data_2\r\na=sctp-port:5000\r\na=max-message-size:262144\r\n";
+        let ngc = answer_to_ngc(answer, offer, false);
+        let data = data_line(&ngc, "x-data");
+        assert_eq!(data[0], "m=x-data 9 RTP/SAVP 127 126");
+        for line in [
+            "a=sendrecv",
+            "a=rtcp-mux",
+            "a=rtpmap:127 x-data/90000",
+            "a=rtpmap:126 rtx/90000",
+            "a=fmtp:126 apt=127",
+            "a=x-data-protocol:sctp",
+            "a=label:data",
+            "a=mid:data_2",
+            "a=fingerprint:sha-256 BB",
+        ] {
+            assert!(data.iter().any(|l| l == line), "{line} in {data:?}");
+        }
+        assert!(data.iter().any(|l| l.starts_with("a=x-ssrc-range:")));
+        assert!(
+            ngc.contains("a=group:BUNDLE audio_0 video_1 data_2"),
+            "{ngc}"
+        );
     }
 
     /// Shape of a libwebrtc M144 offer: audio, camera video, inactive sharing video.
