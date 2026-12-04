@@ -116,6 +116,7 @@ pub struct IncomingCall {
     pub thread_id: Option<String>,
     pub multiparty: bool,
     pub call_id: Option<String>,
+    pub participant_id: Option<String>,
 }
 
 fn text(value: Option<&Value>) -> Option<String> {
@@ -157,6 +158,8 @@ pub fn incoming_call(body: &Value) -> Option<IncomingCall> {
                 .get("debugContent")
                 .and_then(|d| d.get("callId")),
         ),
+        participant_id: text(call.pointer("/to/participantId"))
+            .or_else(|| text(notification.pointer("/debugContent/participantId"))),
     })
 }
 
@@ -169,6 +172,7 @@ mod tests {
     fn notification() -> Value {
         json!({
             "callNotification": {"from": {"id": "8:orgid:bob", "displayName": "Bob"},
+                                 "to": {"id": "8:orgid:me", "participantId": "leg-1"},
                                  "links": {"attach": "https://conv.example/attach/1"}},
             "conversationInvitation": {"conversationController": "https://conv.example/c1", "isMultiParty": false},
             "debugContent": {"callId": "call-1"}
@@ -214,6 +218,7 @@ mod tests {
                 Some("https://conv.example/c1")
             );
             assert_eq!(call.call_id.as_deref(), Some("call-1"));
+            assert_eq!(call.participant_id.as_deref(), Some("leg-1"));
         }
         assert!(incoming_call(&json!({"eventId": 128, "gp": notification()})).is_none());
         assert!(incoming_call(&json!({"eventId": 107})).is_none());
