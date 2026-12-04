@@ -1003,7 +1003,19 @@ impl App {
             .conversation_client()
             .and_then(|c| c.conversation_service())
             .unwrap_or_default();
-        let id = uuid::Uuid::new_v4().to_string();
+        // Like `processIncomingCallPayload`: the call's own id correlates our requests.
+        let id = incoming
+            .call_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        // and we answer as the leg the service rang, or the service keeps ringing it on the other devices.
+        let local = Local {
+            participant_id: incoming
+                .participant_id
+                .clone()
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            ..self.local()
+        };
         let title = incoming
             .caller_name
             .clone()
@@ -1014,7 +1026,7 @@ impl App {
         let kind = CallKind::Incoming(incoming);
         let session = CallSession::new(
             id.clone(),
-            self.local(),
+            local,
             Callbacks::new(&surl, &self.calls.session, &id),
             kind.clone(),
             None,

@@ -2263,6 +2263,7 @@ mod tests {
                 thread_id: None,
                 multiparty: false,
                 call_id: None,
+                participant_id: None,
             }),
             None,
             String::new(),
@@ -2655,6 +2656,7 @@ mod tests {
             thread_id: None,
             multiparty: false,
             call_id: None,
+            participant_id: None,
         };
         let mut session = CallSession::new(
             "c".into(),
