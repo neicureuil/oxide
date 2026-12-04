@@ -269,3 +269,45 @@ async fn camera_asked_before_the_answer_starts_after_it() {
     caller.engine.close("early");
     callee.engine.close("early");
 }
+
+/// A 1:1 caller's bundled `x-data` line is answered as a live data channel, as the web client does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundled_data_line_is_answered_with_a_data_channel() {
+    let mut caller = side();
+    let mut callee = side();
+    caller.engine.prepare(prepare("d", None));
+    let offer = local_description(&mut caller).await;
+    let ngc = sdp::to_ngc_in(&offer, Kind::Offer, false);
+    let transport: Vec<&str> = ["a=ice-ufrag:", "a=ice-pwd:", "a=fingerprint:"]
+        .iter()
+        .filter_map(|p| ngc.lines().find(|l| l.starts_with(p)))
+        .collect();
+    let bundle = ngc
+        .lines()
+        .find(|l| l.starts_with("a=group:BUNDLE"))
+        .unwrap();
+    let ngc_offer = format!(
+        "{}m=x-data 9 RTP/SAVP 127 126\r\na=label:data\r\n{}\r\na=setup:actpass\r\na=mid:data\r\n\
+         a=rtpmap:127 x-data/90000\r\na=rtcp-mux\r\na=x-data-protocol: rtp sctp\r\n",
+        ngc.replace(bundle, &format!("{bundle} data")),
+        transport.join("\r\n"),
+    );
+
+    callee.engine.prepare(prepare(
+        "d",
+        Some(sdp::from_ngc(&ngc_offer, Kind::Offer, None)),
+    ));
+    let answer = local_description(&mut callee).await;
+    let ngc_answer = sdp::answer_to_ngc(&answer, &ngc_offer, false);
+    let data = ngc_answer
+        .split("m=")
+        .find(|s| s.starts_with("x-data"))
+        .expect("data line answered");
+    assert!(
+        !data.starts_with("x-data 0 "),
+        "data channel accepted:\n{ngc_answer}"
+    );
+    assert!(data.contains("a=x-data-protocol:sctp"), "{data}");
+    caller.engine.close("d");
+    callee.engine.close("d");
+}

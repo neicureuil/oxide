@@ -340,6 +340,8 @@ pub struct CallSession {
     pub replace_other_devices: bool,
     /// Video lines of the latest negotiation, and whose source each one was asked for.
     video_slots: Vec<crate::sdp::VideoSlot>,
+    /// Without a mixer, the lines the other person sends on, and whether each is their screen.
+    peer_videos: Vec<(String, bool)>,
     video_assigned: BTreeMap<String, (u32, String)>,
     video_sequence: u32,
     cameras_shown: usize,
@@ -423,6 +425,7 @@ impl CallSession {
             mixed: false,
             replace_other_devices: false,
             video_slots: Vec::new(),
+            peer_videos: Vec::new(),
             video_assigned: BTreeMap::new(),
             video_sequence: 0,
             cameras_shown: 0,
@@ -975,11 +978,40 @@ impl CallSession {
 
     fn negotiated(&mut self, ngc: &str) {
         self.video_slots = crate::sdp::video_slots(ngc);
+        self.peer_videos = crate::sdp::peer_videos(ngc);
         self.video_assigned.clear();
+    }
+
+    fn others(&self) -> impl Iterator<Item = &RosterEntry> {
+        self.roster
+            .values()
+            .filter(|e| !e.id.eq_ignore_ascii_case(&self.local.id))
+    }
+
+    /// The one other person of a call without a mixer: in the roster, else the caller or the one called.
+    fn peer(&self) -> Option<String> {
+        let mut others = self.others();
+        match (others.next(), others.next()) {
+            (Some(entry), None) => Some(entry.id.clone()),
+            (Some(_), Some(_)) => None,
+            (None, _) => match &self.kind {
+                CallKind::Incoming(call) => Some(call.caller_id.clone()),
+                CallKind::Outgoing { to, .. } if to.len() == 1 => Some(to[0].id.clone()),
+                _ => None,
+            },
+        }
     }
 
     /// Video line → participant MRI and whether it shows a shared screen.
     pub fn video_views(&self) -> Vec<(String, String, bool)> {
+        if self.video_slots.is_empty() && !self.mixed {
+            return self.peer().map_or_else(Vec::new, |peer| {
+                self.peer_videos
+                    .iter()
+                    .map(|(mid, sharing)| (mid.clone(), peer.clone(), *sharing))
+                    .collect()
+            });
+        }
         self.video_slots
             .iter()
             .filter_map(|slot| {
@@ -997,11 +1029,7 @@ impl CallSession {
         let Some(url) = self.link("applyChannelParameters").map(str::to_owned) else {
             return Vec::new();
         };
-        let others: Vec<&RosterEntry> = self
-            .roster
-            .values()
-            .filter(|e| !e.id.eq_ignore_ascii_case(&self.local.id))
-            .collect();
+        let others: Vec<&RosterEntry> = self.others().collect();
         let mut cameras = others
             .iter()
             .flat_map(|e| e.video_sources.first().map(|s| (*s, e.id.clone())));
@@ -1272,6 +1300,9 @@ impl CallSession {
                 .into_iter()
                 .flatten()
                 .find_map(|m| text(m.get("blob")));
+                if let Some(offer) = &offer {
+                    self.negotiated(offer);
+                }
                 let mut commands: Vec<Command> =
                     offer.map(Command::RemoteMedia).into_iter().collect();
                 if let Some(url) = self.link("progress").map(str::to_owned) {
@@ -2268,6 +2299,43 @@ mod tests {
             None,
             String::new(),
         )
+    }
+
+    #[test]
+    fn a_one_to_one_call_shows_what_the_caller_sends_without_asking_a_mixer() {
+        let mut session = incoming();
+        session.handle(Input::Begin);
+        let offer = "v=0\r\nt=0 0\r\na=group:BUNDLE audio_0 video_1\r\n\
+            m=audio 1 RTP/SAVP 102\r\na=label:main-audio\r\na=mid:audio_0\r\n\
+            m=video 1 RTP/SAVP 107\r\na=label:main-video\r\na=mid:video_1\r\na=inactive\r\n";
+        let attached = json!({"callInvitation": {"mediaContent": {"blob": offer}}});
+        session.handle(Input::Response(Op::Attach, Ok(attached)));
+        assert!(
+            session.video_views().is_empty(),
+            "camera off: nothing to show"
+        );
+
+        session.links.insert(
+            "mediaRenegotiation".into(),
+            "https://conv.example/reneg".into(),
+        );
+        let sharing = format!(
+            "{offer}m=video 1 RTP/SAVP 107\r\na=label:applicationsharing-video\r\na=mid:share_3\r\na=sendonly\r\n"
+        );
+        let renegotiation = json!({"mediaNegotiation": {
+            "mediaContent": {"blob": sharing},
+            "links": {"mediaAnswer": "https://conv.example/answer"}}});
+        let commands = callback(
+            &mut session,
+            Scope::Call,
+            "mediaRenegotiation",
+            renegotiation,
+        );
+        assert!(matches!(&commands[..], [Command::RemoteOffer(_)]));
+        assert_eq!(
+            session.video_views(),
+            [("share_3".to_owned(), "8:orgid:bob".to_owned(), true)]
+        );
     }
 
     #[test]
