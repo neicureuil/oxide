@@ -218,6 +218,7 @@ struct FeedTable: NSViewRepresentable {
             if let wheelMonitor { NSEvent.removeMonitor(wheelMonitor) }
             wheelMonitor = nil
             resizeWork?.cancel()
+            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(updateInsetAfterLayout), object: nil)
         }
 
         func observe(_ scroll: NSScrollView) {
@@ -618,7 +619,9 @@ struct FeedTable: NSViewRepresentable {
         }
 
         private func widthChanged() {
-            updateInset()
+            // Posted during the window's layout pass, where changing the insets re-enters layout.
+            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(updateInsetAfterLayout), object: nil)
+            perform(#selector(updateInsetAfterLayout), with: nil, afterDelay: 0, inModes: [.default, .eventTracking])
             guard let table, abs(table.bounds.width - measuredWidth) > 0.5, !items.isEmpty else { return }
             // A live resize changes the width every frame: re-measure once the drag pauses.
             if table.inLiveResize {
@@ -647,6 +650,9 @@ struct FeedTable: NSViewRepresentable {
         private var contentHeight: CGFloat {
             guard let table, !items.isEmpty else { return 0 }
             return table.rect(ofRow: items.count - 1).maxY
+        }
+        @objc private func updateInsetAfterLayout() {
+            updateInset()
         }
         /// A feed shorter than the view sits at the bottom, like a chat.
         private func updateInset() {
