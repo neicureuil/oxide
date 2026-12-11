@@ -7,6 +7,7 @@ use super::files::{BrowserView, PendingFileView, SharedFilter};
 use super::*;
 use crate::attachments::Attachment;
 use serde_json::Value;
+use std::cmp::Reverse;
 use std::hash::{Hash, Hasher};
 use teams_i18n::{t, tf};
 
@@ -155,6 +156,8 @@ impl AvatarShape {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct ChatRow {
     pub id: String,
+    /// A favorite channel listed with the chats: its team, which selecting it needs.
+    pub team: Option<String>,
     pub title: String,
     pub preview: String,
     pub time: String,
@@ -836,6 +839,8 @@ pub(crate) fn app_metadata_name(m: &Message) -> Option<String> {
     super::bot_apps::metadata(m, "name")
 }
 /// When a message was written, else when it reached the server (RFC 3339).
+/// Where a row of the chat list goes: favorites, their order, then the newest.
+type ListPlace = (Reverse<bool>, usize, Reverse<Option<i64>>);
 fn sent_at(m: &Message) -> Option<&str> {
     m.composetime
         .as_deref()
@@ -1110,7 +1115,7 @@ impl App {
         }
     }
     pub(crate) fn sidebar(&self) -> Sidebar {
-        let mut chats: Vec<_> = self
+        let chats: Vec<_> = self
             .chats
             .iter()
             .filter(|c| {
@@ -1124,21 +1129,17 @@ impl App {
                 shown && filter && matches_search(&chat_title(c, &self.me), &self.search)
             })
             .collect();
-        // The key parses dates: compute it once per chat, not once per comparison.
-        chats.sort_by_cached_key(|c| {
-            let favorite = self.is_favorite(c);
-            // Favorites keep the order the user gave them, unless their folder sorts by date.
-            let place = (favorite && !self.favorites_by_date)
-                .then(|| self.pinned_order.iter().position(|id| id == &c.id))
-                .flatten()
-                .unwrap_or(usize::MAX);
-            (
-                std::cmp::Reverse(favorite),
-                place,
-                std::cmp::Reverse(conversations::last_message_time(c)),
-            )
-        });
-        let chats = chats.into_iter().map(|c| self.chat_row(c)).collect();
+        // The key parses dates: compute it once per row, not once per comparison.
+        let mut rows: Vec<_> = chats
+            .into_iter()
+            .map(|c| {
+                let key = self.list_place(&c.id, self.is_favorite(c), conversations::last_message_time(c));
+                (key, self.chat_row(c))
+            })
+            .chain(self.favorite_channel_rows())
+            .collect();
+        rows.sort_by_key(|(key, _)| *key);
+        let chats = rows.into_iter().map(|(_, row)| row).collect();
         let (teams, team_controls) = self.team_list_rows();
         Sidebar {
             // Only the Activity screen lists them; elsewhere they would be rebuilt for nothing.
@@ -1162,6 +1163,51 @@ impl App {
         self.favorites
             .as_ref()
             .map_or_else(|| is_pinned(c), |ids| ids.contains(&c.id))
+    }
+    /// Favorites first, in the order the user gave them unless their folder sorts by date, then the latest.
+    fn list_place(&self, id: &str, favorite: bool, time: Option<i64>) -> ListPlace {
+        let place = (favorite && !self.favorites_by_date)
+            .then(|| self.pinned_order.iter().position(|p| p == id))
+            .flatten()
+            .unwrap_or(usize::MAX);
+        (Reverse(favorite), place, Reverse(time))
+    }
+    /// Channels in the Favorites folder, listed with the chats as the web client's chat list does.
+    fn favorite_channel_rows(&self) -> Vec<(ListPlace, ChatRow)> {
+        let Some(favorites) = self.favorites.as_ref() else {
+            return vec![];
+        };
+        self.teams
+            .iter()
+            .flat_map(|team| team.channels.iter().map(move |channel| (team, channel)))
+            .filter(|(_, channel)| favorites.contains(&channel.id) && !channel.is_deleted)
+            .map(|(team, channel)| (team, channel, channel.last_message()))
+            .filter(|(_, channel, _)| match *self.filter {
+                Filter::Unread => channel.is_unread(&self.me),
+                Filter::Meetings => false,
+                Filter::All => true,
+            })
+            .filter(|(_, channel, _)| matches_search(&channel.display_name, &self.search))
+            .map(|(team, channel, last)| {
+                let time = last.as_ref().and_then(conversations::message_time);
+                let row = ChatRow {
+                    id: channel.id.clone(),
+                    team: Some(team.id.clone()),
+                    title: channel.display_name.clone(),
+                    preview: team.display_name.clone(),
+                    time: last.as_ref().and_then(sent_at).map(short_time).unwrap_or_default(),
+                    unread: channel.is_unread(&self.me),
+                    pinned: true,
+                    hidden: false,
+                    can_leave: false,
+                    avatar_shape: AvatarShape::Square,
+                    selected: matches!(&*self.selected, Some(Selection::Channel { channel: c, .. }) if c == &channel.id),
+                    muted: self.channel_muted(&channel.id),
+                    presence: None,
+                };
+                (self.list_place(&channel.id, true, time), row)
+            })
+            .collect()
     }
     fn chat_row(&self, c: &Conversation) -> ChatRow {
         let preview = c
@@ -1191,6 +1237,7 @@ impl App {
             .unwrap_or_default();
         ChatRow {
             id: c.id.clone(),
+            team: None,
             title: chat_title(c, &self.me),
             preview: truncate(&preview, 120),
             time,
@@ -3008,6 +3055,30 @@ mod sidebar_tests {
             let order: Vec<String> = app.sidebar().chats.into_iter().map(|c| c.id).collect();
             assert_eq!(order, expected, "{sort}");
         }
+    }
+
+    #[test]
+    fn favorite_channels_are_listed_with_the_chats_in_the_folders_order() {
+        let startup: Startup = serde_json::from_value(json!({
+            "chats": [],
+            "teams": [{"id": "team", "displayName": "Équipe", "channels": [
+                {"id": "chan", "displayName": "Annonces"}, {"id": "other", "displayName": "Autre"}]}],
+            "conversationFolders": {"folderHierarchyVersion": 1, "conversationFolders": [
+                {"id": "fav", "folderType": "Favorites", "sortType": "UserDefinedCustomOrder", "conversationFolderItems": [
+                    {"conversationId": "chan"}, {"conversationId": "chat"}]}]}
+        }))
+        .unwrap();
+        let mut app = App::empty();
+        let _ = app.update(Msg::WorkspaceLoaded(0, Ok(workspace(startup))));
+        *app.chats = vec![chat("recent", "2026-10-15T12:00:00Z"), chat("chat", "2026-10-15T11:00:00Z")];
+        let rows = app.sidebar().chats;
+        let order: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(order, ["chan", "chat", "recent"]);
+        assert_eq!(rows[0].team.as_deref(), Some("team"));
+        assert_eq!((rows[0].title.as_str(), rows[0].preview.as_str()), ("Annonces", "Équipe"));
+        assert!(rows[0].pinned && rows[1].team.is_none());
+        *app.filter = Filter::Meetings;
+        assert!(app.sidebar().chats.iter().all(|r| r.team.is_none()));
     }
 
     #[test]

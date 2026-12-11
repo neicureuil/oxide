@@ -424,6 +424,7 @@ fn chat_row(this: &mut Oxide, row: &ChatRow, focused: bool, cx: &mut Context<Oxi
     );
     let hover = theme.input;
     let id = row.id.clone();
+    let team = row.team.clone();
     let menu_id = row.id.clone();
     let selected = row.selected;
     div()
@@ -521,7 +522,7 @@ fn chat_row(this: &mut Oxide, row: &ChatRow, focused: bool, cx: &mut Context<Oxi
             window.focus(&this.ui.sidebar.focus);
             this.send(Action::Select {
                 target: Target {
-                    team: None,
+                    team: team.clone(),
                     id: id.clone(),
                 },
             });
@@ -573,6 +574,10 @@ pub fn chat_actions(this: &mut Oxide, row: &ChatRow, cx: &mut Context<Oxide>) ->
         },
         cx,
     ));
+    // A favorite channel listed with the chats: only its favorite can change here.
+    if row.team.is_some() {
+        return items;
+    }
     items.push(entry(
         "chat-read",
         Icon::CheckDouble,

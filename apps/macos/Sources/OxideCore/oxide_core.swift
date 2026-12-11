@@ -3829,6 +3829,10 @@ public func FfiConverterTypeChatAdminView_lower(_ value: ChatAdminView) -> RustB
 
 public struct ChatRow: Equatable, Hashable {
     public var id: String
+    /**
+     * A favorite channel listed with the chats: its team, which selecting it needs.
+     */
+    public var team: String?
     public var title: String
     public var preview: String
     public var time: String
@@ -3852,7 +3856,10 @@ public struct ChatRow: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, title: String, preview: String, time: String, unread: Bool, pinned: Bool, 
+    public init(id: String, 
+        /**
+         * A favorite channel listed with the chats: its team, which selecting it needs.
+         */team: String?, title: String, preview: String, time: String, unread: Bool, pinned: Bool, 
         /**
          * Hidden by hand; listed only while searching.
          */hidden: Bool, canLeave: Bool, avatarShape: AvatarShape, selected: Bool, 
@@ -3863,6 +3870,7 @@ public struct ChatRow: Equatable, Hashable {
          * Direct chats: the other person's presence, once known.
          */presence: PresenceView?) {
         self.id = id
+        self.team = team
         self.title = title
         self.preview = preview
         self.time = time
@@ -3893,6 +3901,7 @@ public struct FfiConverterTypeChatRow: FfiConverterRustBuffer {
         return
             try ChatRow(
                 id: FfiConverterString.read(from: &buf), 
+                team: FfiConverterOptionString.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
                 preview: FfiConverterString.read(from: &buf), 
                 time: FfiConverterString.read(from: &buf), 
@@ -3909,6 +3918,7 @@ public struct FfiConverterTypeChatRow: FfiConverterRustBuffer {
 
     public static func write(_ value: ChatRow, into buf: inout [UInt8]) {
         FfiConverterString.write(value.id, into: &buf)
+        FfiConverterOptionString.write(value.team, into: &buf)
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterString.write(value.preview, into: &buf)
         FfiConverterString.write(value.time, into: &buf)

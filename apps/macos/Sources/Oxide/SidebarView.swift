@@ -203,7 +203,7 @@ private struct ChatRowView: View, Equatable {
     var body: some View {
         Button {
             onSelect()
-            store.send(.select(target: Target(team: nil, id: row.id)))
+            store.send(.select(target: Target(team: row.team, id: row.id)))
         } label: {
             HStack(spacing: 12) {
                 Avatar(name: row.title, id: row.id, size: 40, shape: row.avatarShape, presence: row.presence)
@@ -271,13 +271,16 @@ struct ChatActions: View {
         Button(row.pinned ? L("ui.chat_admin.unpin") : L("ui.chat_admin.pin")) {
             store.send(.chatAdmin(action: .setPinned(chatId: row.id, pinned: !row.pinned)))
         }
-        Button(row.unread ? L("ui.chat_admin.mark_as_read") : L("ui.chat_admin.mark_as_unread")) {
-            store.send(.chatAdmin(action: row.unread ? .markRead(chatId: row.id) : .markUnread(chatId: row.id)))
+        // A favorite channel listed with the chats: only its favorite can change here.
+        if row.team == nil {
+            Button(row.unread ? L("ui.chat_admin.mark_as_read") : L("ui.chat_admin.mark_as_unread")) {
+                store.send(.chatAdmin(action: row.unread ? .markRead(chatId: row.id) : .markUnread(chatId: row.id)))
+            }
+            Button(row.hidden ? L("ui.chat_admin.show") : L("ui.chat_admin.hide")) {
+                store.send(.chatAdmin(action: row.hidden ? .unhide(chatId: row.id) : .hide(chatId: row.id)))
+            }
+            ChatNotificationMenu(id: row.id, muted: row.muted)
         }
-        Button(row.hidden ? L("ui.chat_admin.show") : L("ui.chat_admin.hide")) {
-            store.send(.chatAdmin(action: row.hidden ? .unhide(chatId: row.id) : .hide(chatId: row.id)))
-        }
-        ChatNotificationMenu(id: row.id, muted: row.muted)
         if row.canLeave {
             Divider()
             Button(L("ui.chat_admin.leave"), role: .destructive) { onLeave(row) }
