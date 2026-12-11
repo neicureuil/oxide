@@ -131,7 +131,12 @@ async fn connects_registers_and_answers_pushed_requests() {
         h.fake.surl()
     );
     assert_eq!(registration["transports"]["TROUTER"][0]["ttl"], 3600);
-    h.frame(|f| f.contains("user.activity")).await;
+    assert!(
+        seen.handshakes[0].contains("userActivity=") && seen.handshakes[0].contains("%22state%22%3A%22active%22"),
+        "{} lacks the user activity",
+        seen.handshakes[0]
+    );
+    h.frame(|f| f.contains("user.activity") && f.contains("\"active\"")).await;
 
     let id = h.fake.push(
         "POST",

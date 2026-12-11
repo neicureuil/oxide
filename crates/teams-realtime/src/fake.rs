@@ -29,6 +29,8 @@ pub struct Seen {
     pub polls: u32,
     /// `Origin` header of each handshake.
     pub origins: Vec<String>,
+    /// Query strings of each handshake.
+    pub handshakes: Vec<String>,
 }
 
 struct Inner {
@@ -160,15 +162,22 @@ async fn allocate(
     }))
 }
 
-async fn handshake(State(fake): State<FakeTrouter>, headers: HeaderMap) -> String {
+async fn handshake(
+    State(fake): State<FakeTrouter>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> String {
     fake.credential(&headers);
-    fake.0.seen.lock().unwrap().origins.push(
+    let mut seen = fake.0.seen.lock().unwrap();
+    seen.origins.push(
         headers
             .get("origin")
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_owned(),
     );
+    seen.handshakes.push(query.unwrap_or_default());
+    drop(seen);
     if *fake.0.polling_only.lock().unwrap() {
         "fake-sid:70:70:xhr-polling".into()
     } else {
