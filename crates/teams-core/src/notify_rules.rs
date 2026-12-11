@@ -87,6 +87,17 @@ impl NotificationRow {
             Self::MeetingStarted => t("core.notify_rules.meeting_started"),
         }
     }
+    /// Lines of the "Teams and channels" preset: changing one switches it to `Custom`.
+    fn marks_custom(self) -> bool {
+        matches!(
+            self,
+            Self::PersonalMentions
+                | Self::Reactions
+                | Self::Replies
+                | Self::TeamMentions
+                | Self::ChannelPosts
+        )
+    }
     pub(crate) fn section(self) -> NotificationSection {
         match self {
             Self::Chat | Self::PersonalMentions | Self::EveryoneMentions | Self::Reactions => {
@@ -415,6 +426,19 @@ impl Prefs {
 
     pub(crate) fn choice(&self, row: NotificationRow) -> NotificationChoice {
         let key = row.keys()[0];
+        // A toast-only option: `OnlyBanner` or `Off`, `OnlyBanner` when unset.
+        if row == NotificationRow::FollowedThreads {
+            let on = match self.get(TOAST, key) {
+                Some(Value::String(s)) if s == "OnlyBanner" => true,
+                Some(value) => flag(value).unwrap_or(true),
+                None => true,
+            };
+            return if on {
+                NotificationChoice::BannerAndFeed
+            } else {
+                NotificationChoice::Off
+            };
+        }
         let toast = self.get(TOAST, key).and_then(flag);
         let activity = self.get(ACTIVITY, key).and_then(flag);
         match (toast, activity) {
@@ -435,15 +459,26 @@ impl Prefs {
     pub(crate) fn banner(&self, row: NotificationRow) -> bool {
         self.choice(row) == NotificationChoice::BannerAndFeed
     }
-    /// Writes the three outputs of every key of the row and marks the preset `Custom`.
+    /// Writes the three outputs of every key of the row; a "Teams and channels" line marks the preset `Custom`.
     pub(crate) fn set_choice(&mut self, row: NotificationRow, choice: NotificationChoice) {
         self.write_choice(row, choice);
-        self.raw.insert(
-            "selectedPreset".into(),
-            json!(NotificationPreset::Custom.code()),
-        );
+        if row.marks_custom() {
+            self.raw.insert(
+                "selectedPreset".into(),
+                json!(NotificationPreset::Custom.code()),
+            );
+        }
     }
     fn write_choice(&mut self, row: NotificationRow, choice: NotificationChoice) {
+        if row == NotificationRow::FollowedThreads {
+            let value = if choice == NotificationChoice::BannerAndFeed {
+                "OnlyBanner"
+            } else {
+                "Off"
+            };
+            self.set(TOAST, row.keys()[0], json!(value));
+            return;
+        }
         let (toast, email, activity) = choice.outputs();
         for key in row.keys() {
             self.set(TOAST, key, json!(toast));
@@ -457,36 +492,10 @@ impl Prefs {
             .and_then(NotificationPreset::parse)
             .unwrap_or(NotificationPreset::Custom)
     }
-    /// Rewrites every line: all banners for `AllActivity`, mention banners for `MyAtMentions`; `Custom` keeps them.
+    /// Only `selectedPreset` is written, as the web mapper does; the lines keep their values.
     pub(crate) fn apply_preset(&mut self, preset: NotificationPreset) {
         self.raw
             .insert("selectedPreset".into(), json!(preset.code()));
-        match preset {
-            NotificationPreset::Custom => {}
-            NotificationPreset::AllActivity => {
-                for row in NotificationRow::ALL {
-                    self.write_choice(row, NotificationChoice::BannerAndFeed);
-                }
-            }
-            NotificationPreset::MyAtMentions => {
-                for row in NotificationRow::ALL {
-                    let mention = matches!(
-                        row,
-                        NotificationRow::PersonalMentions
-                            | NotificationRow::Chat
-                            | NotificationRow::MeetingStarted
-                    );
-                    self.write_choice(
-                        row,
-                        if mention {
-                            NotificationChoice::BannerAndFeed
-                        } else {
-                            NotificationChoice::OnlyFeed
-                        },
-                    );
-                }
-            }
-        }
     }
 
     pub(crate) fn toggle(&self, toggle: NotificationToggle) -> bool {
@@ -642,8 +651,8 @@ pub(crate) enum Kind {
     ChannelReply,
     FollowedThreadReply,
     MeetingStarted,
-    /// Anything else of the activity feed (apps, tasks, membership…).
-    Other,
+    /// Anything else of the activity feed: its `toastSettings` key, off when unset, or `None` when always on (urgent, apps).
+    Other(Option<&'static str>),
 }
 
 impl Kind {
@@ -659,7 +668,7 @@ impl Kind {
             Self::ChannelPost | Self::ChannelReply => NotificationRow::ChannelPosts,
             Self::FollowedThreadReply => NotificationRow::FollowedThreads,
             Self::MeetingStarted => NotificationRow::MeetingStarted,
-            Self::Other => return None,
+            Self::Other(_) => return None,
         })
     }
     /// Mentions get through a muted conversation (`ConversationMuted` exception).
@@ -689,6 +698,17 @@ pub(crate) struct Candidate {
     pub(crate) display_banner: Option<String>,
     /// The message itself is the activity's source: an activity-feed copy.
     pub(crate) from_activity: bool,
+}
+
+impl Candidate {
+    /// Urgent messages and deletions skip the duplicate check, and are not remembered.
+    pub(crate) fn deduplicated(&self) -> bool {
+        !(self.urgent || self.deleted)
+    }
+    /// Duplicate key within the conversation, as the web cache's message, type and subtype.
+    pub(crate) fn dedup_key(&self) -> String {
+        format!("{}|{:?}", self.message_id, self.kind)
+    }
 }
 
 /// What the filter knows about the conversation of a candidate.
@@ -727,6 +747,20 @@ pub(crate) enum Rejection {
     ConversationVisible,
 }
 
+impl Rejection {
+    /// Rejected before the duplicate check: the message is not remembered, so a later copy can still pass.
+    pub(crate) fn before_duplicate_check(self) -> bool {
+        matches!(
+            self,
+            Self::OwnMessage
+                | Self::NotEnabledByDisplayBanner
+                | Self::NotEnabledByPreferences
+                | Self::ConversationMuted
+                | Self::TooOld
+        )
+    }
+}
+
 /// The banner checks, in order.
 pub(crate) fn decide(c: &Candidate, ctx: &Context) -> Result<(), Rejection> {
     if c.from_me {
@@ -747,9 +781,12 @@ pub(crate) fn decide(c: &Candidate, ctx: &Context) -> Result<(), Rejection> {
             {
                 channel
             }
-            _ => match c.kind.row() {
-                Some(row) => ctx.prefs.banner(row),
-                None => !ctx.prefs.toggle(NotificationToggle::OnlyUrgent),
+            _ => match (c.kind.row(), c.kind) {
+                (Some(row), _) => ctx.prefs.banner(row),
+                (None, Kind::Other(Some(key))) => {
+                    ctx.prefs.get(TOAST, key).and_then(flag).unwrap_or(false)
+                }
+                (None, _) => true,
             },
         };
         let urgent_only = ctx.prefs.toggle(NotificationToggle::OnlyUrgent)
@@ -766,7 +803,7 @@ pub(crate) fn decide(c: &Candidate, ctx: &Context) -> Result<(), Rejection> {
     if !c.deleted && (ctx.now.timestamp_millis() - c.time_ms) > MAX_AGE_MS {
         return Err(Rejection::TooOld);
     }
-    if ctx.duplicate && !c.deleted {
+    if ctx.duplicate && c.deduplicated() {
         return Err(Rejection::Duplicate);
     }
     if ctx.prefs.paused_until(ctx.now).is_some() {
@@ -877,7 +914,10 @@ mod tests {
         assert_eq!(back["activityGenerationSettings"]["Chat"], true);
         assert_eq!(back["emailSettings"]["Chat"], false);
         assert_eq!(back["other"]["x"], 1, "unknown categories survive");
-        assert_eq!(back["selectedPreset"], 3);
+        assert!(
+            back.get("selectedPreset").is_none(),
+            "chats are not in the preset"
+        );
     }
 
     #[test]
@@ -895,19 +935,83 @@ mod tests {
     }
 
     #[test]
-    fn presets_rewrite_lines_and_store_the_business_code() {
-        let mut prefs = Prefs::default();
+    fn presets_store_only_the_business_code_and_team_lines_switch_to_custom() {
+        let mut prefs = prefs(json!({"toastSettings": {"Chat": false, "LikeInChat_v2": true}}));
+        let before = prefs.clone();
         prefs.apply_preset(NotificationPreset::MyAtMentions);
         assert_eq!(prefs.raw["selectedPreset"], 2);
         assert_eq!(prefs.preset(), NotificationPreset::MyAtMentions);
-        assert!(prefs.banner(NotificationRow::PersonalMentions));
+        assert_eq!(prefs.raw[TOAST], before.raw[TOAST], "lines are untouched");
+        prefs.set_choice(NotificationRow::Chat, NotificationChoice::BannerAndFeed);
         assert_eq!(
-            prefs.choice(NotificationRow::Reactions),
-            NotificationChoice::OnlyFeed
+            prefs.preset(),
+            NotificationPreset::MyAtMentions,
+            "chats are not in the preset"
         );
+        prefs.set_choice(NotificationRow::Replies, NotificationChoice::OnlyFeed);
+        assert_eq!(prefs.preset(), NotificationPreset::Custom);
         assert_eq!(
             self::prefs(json!({"selectedPreset": "AllActivity"})).preset(),
             NotificationPreset::AllActivity
+        );
+    }
+
+    #[test]
+    fn followed_threads_are_stored_as_a_banner_option() {
+        let mut prefs = Prefs::default();
+        assert!(
+            prefs.banner(NotificationRow::FollowedThreads),
+            "OnlyBanner by default"
+        );
+        prefs.set_choice(NotificationRow::FollowedThreads, NotificationChoice::Off);
+        assert_eq!(
+            prefs.get(TOAST, "RepliesFollowedThreads"),
+            Some(&json!("Off"))
+        );
+        assert_eq!(prefs.get(ACTIVITY, "RepliesFollowedThreads"), None);
+        assert_eq!(
+            prefs.choice(NotificationRow::FollowedThreads),
+            NotificationChoice::Off
+        );
+        prefs.set_choice(
+            NotificationRow::FollowedThreads,
+            NotificationChoice::BannerAndFeed,
+        );
+        assert_eq!(
+            prefs.get(TOAST, "RepliesFollowedThreads"),
+            Some(&json!("OnlyBanner"))
+        );
+        assert!(prefs.banner(NotificationRow::FollowedThreads));
+    }
+
+    #[test]
+    fn other_activities_need_their_own_setting_and_urgent_ones_skip_duplicates() {
+        let prefs =
+            prefs(json!({"toastSettings": {"TeamMembershipChange_AddedToSharedChannel": true}}));
+        let ctx = context(&prefs);
+        let shared = candidate(Kind::Other(Some(
+            "TeamMembershipChange_AddedToSharedChannel",
+        )));
+        assert_eq!(decide(&shared, &ctx), Ok(()));
+        let tasks = candidate(Kind::Other(Some("DLP_Warning")));
+        assert_eq!(
+            decide(&tasks, &ctx),
+            Err(Rejection::NotEnabledByPreferences),
+            "off when unset"
+        );
+        assert_eq!(decide(&candidate(Kind::Other(None)), &ctx), Ok(()));
+
+        let ctx = Context {
+            duplicate: true,
+            ..context(&prefs)
+        };
+        let mut urgent = candidate(Kind::Other(None));
+        urgent.urgent = true;
+        assert_eq!(decide(&urgent, &ctx), Ok(()), "urgent repeats are shown");
+        assert!(!urgent.deduplicated());
+        assert_eq!(
+            decide(&candidate(Kind::Chat), &ctx),
+            Err(Rejection::Duplicate)
         );
     }
 

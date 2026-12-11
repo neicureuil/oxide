@@ -1067,11 +1067,11 @@ impl App {
                 .chain(self.participants_notice.iter())
                 .cloned()
                 .collect(),
-            // A hidden chat is out of the list, so it cannot be read: counting it left a ghost in the badge.
+            // A hidden chat is out of the list, so it cannot be read: counting it left a ghost in the badge; muted chats are not counted either.
             unread: self
                 .chats
                 .iter()
-                .filter(|c| c.is_unread() && !self.is_hidden(c))
+                .filter(|c| c.is_unread() && !self.is_hidden(c) && !self.chat_muted(&c.id))
                 .count() as u32,
             activity_unread: self.activity_unread_count(),
             teams_unread: self.teams.iter().any(|t| self.team_unread(t)),
@@ -2337,8 +2337,15 @@ mod sidebar_tests {
             Msg::Activity(ActivityMsg::Open("n1".into())),
             Msg::Activity(ActivityMsg::Shown),
             Msg::Activity(ActivityMsg::More),
-            Msg::Activity(ActivityMsg::ReadMarked(g, "n1".into(), Err("x".into()))),
-            Msg::Activity(ActivityMsg::BookmarkLoaded(g, Some(0))),
+            Msg::Activity(ActivityMsg::ReadMarked(
+                g,
+                vec!["n1".into()],
+                true,
+                Err("x".into()),
+            )),
+            Msg::Activity(ActivityMsg::BookmarkLoaded(g, Some(0), None)),
+            Msg::Activity(ActivityMsg::HorizonSaved(g, None, Err("x".into()))),
+            Msg::Activity(ActivityMsg::SetRead("n1".into(), false)),
             Msg::Activity(ActivityMsg::MeetingFound(g, "n1".into(), Ok(None))),
             Msg::SetFilter(Filter::Unread),
             Msg::Navigate(Nav::Calendar),

@@ -1469,7 +1469,7 @@ impl App {
                 *self.nav = nav;
                 if nav == Nav::Activity {
                     *self.new_chat = None;
-                    return self.load_activity(false);
+                    return Task::batch([self.load_activity(false), self.reset_activity_count()]);
                 }
                 if nav == Nav::Calendar {
                     return self.load_calendar(false);
@@ -2320,10 +2320,13 @@ impl App {
                 Task::none()
             }
             Msg::MarkRead(selection, id) => {
-                // Banners of a conversation the user has now read are stale.
-                let withdraw = Task::effect(Effect::WithdrawNotifications {
-                    conversation_id: selection.id().to_owned(),
-                });
+                // Banners of a conversation the user has now read are stale, and so are its feed items.
+                let withdraw = Task::batch([
+                    Task::effect(Effect::WithdrawNotifications {
+                        conversation_id: selection.id().to_owned(),
+                    }),
+                    self.read_conversation_activities(selection.id()),
+                ]);
                 let horizon = format!("{id};{};{id}", chrono::Utc::now().timestamp_millis());
                 let mut clear_bookmark = false;
                 if let Selection::Channel { team, channel } = &selection {

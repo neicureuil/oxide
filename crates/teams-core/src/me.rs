@@ -508,7 +508,9 @@ fn from_wire(replies: &AutomaticReplies, now: DateTime<Local>) -> OutOfOffice {
         start_ms: start,
         end_ms: end,
         internal_message: replies.internal_reply_message.trim().to_owned(),
-        reply_outside: replies.external_audience != ExternalAudience::None,
+        // As on the web: the outside switch shows off while the replies are.
+        reply_outside: replies.status != RepliesStatus::Disabled
+            && replies.external_audience != ExternalAudience::None,
         outside_audience: if replies.external_audience == ExternalAudience::All {
             OutsideAudience::All
         } else {
@@ -517,7 +519,7 @@ fn from_wire(replies: &AutomaticReplies, now: DateTime<Local>) -> OutOfOffice {
         external_message: replies.external_reply_message.trim().to_owned(),
     }
 }
-/// `status` from the two switches, `none` without outside replies, the period only when scheduled.
+/// `status` from the two switches, `none` without outside replies (the outside message is kept), the period only when scheduled.
 fn to_wire(settings: &OutOfOffice) -> AutomaticReplies {
     AutomaticReplies {
         status: match (settings.enabled, settings.scheduled) {
@@ -526,11 +528,7 @@ fn to_wire(settings: &OutOfOffice) -> AutomaticReplies {
             (true, false) => RepliesStatus::AlwaysEnabled,
         },
         internal_reply_message: settings.internal_message.trim().to_owned(),
-        external_reply_message: if settings.reply_outside {
-            settings.external_message.trim().to_owned()
-        } else {
-            String::new()
-        },
+        external_reply_message: settings.external_message.trim().to_owned(),
         external_audience: match (settings.reply_outside, settings.outside_audience) {
             (false, _) => ExternalAudience::None,
             (true, OutsideAudience::ContactsOnly) => ExternalAudience::ContactsOnly,
@@ -634,9 +632,14 @@ mod tests {
         assert_eq!(settings.end_ms - settings.start_ms, 86_400_000);
         settings.enabled = true;
         settings.internal_message = " Absent ".into();
+        settings.external_message = "Away".into();
         let wire = to_wire(&settings);
         assert_eq!(wire.status, RepliesStatus::AlwaysEnabled);
         assert_eq!(wire.external_audience, ExternalAudience::None);
+        assert_eq!(
+            wire.external_reply_message, "Away",
+            "kept for the next time"
+        );
         assert_eq!(wire.internal_reply_message, "Absent");
         assert!(wire.scheduled_start_date_time.is_none());
         settings.scheduled = true;
@@ -647,6 +650,11 @@ mod tests {
         assert!(wire.scheduled_end_date_time.unwrap().ends_with('Z'));
         settings.end_ms = settings.start_ms;
         assert!(validate_replies(&settings).is_err());
+        let off = AutomaticReplies {
+            external_audience: ExternalAudience::All,
+            ..AutomaticReplies::default()
+        };
+        assert!(!from_wire(&off, now).reply_outside, "off with the replies");
     }
     #[test]
     fn notes_are_escaped_paragraphs() {

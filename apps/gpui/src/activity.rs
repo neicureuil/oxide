@@ -1,14 +1,14 @@
 //! The activity column and overview (`ActivityView.swift`): the feed, each item's badge and missed call
 //! actions, and the selected item's details (a meeting's event, answer and attendees).
-use crate::chats_parts::{SyncedList, sig};
+use crate::chats_parts::{SyncedList, context_menu, sig};
 use crate::icons::{Icon, icon};
 use crate::oxide::{Oxide, english, tr};
 use crate::sidebar;
 use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
 use gpui::{
-    AnyElement, Context, Corner, FontWeight, Hsla, SharedString, Window, div, list, prelude::*, px,
-    rgb,
+    AnyElement, Context, Corner, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
+    SharedString, Window, div, list, prelude::*, px, rgb,
 };
 use teams_core::{
     Action, ActivityBadge, ActivityRow, AvatarShape, CalendarAction, CalendarEventView, CallAction,
@@ -19,6 +19,8 @@ pub struct Ui {
     list: SyncedList,
     /// What the list shows after the rows.
     tail: Vec<Tail>,
+    /// The item whose right-click menu is open, and where.
+    menu: Option<(String, Point<Pixels>)>,
 }
 
 impl Ui {
@@ -26,6 +28,7 @@ impl Ui {
         Self {
             list: SyncedList::new(),
             tail: Vec::new(),
+            menu: None,
         }
     }
 }
@@ -37,6 +40,7 @@ enum Tail {
 }
 
 const RSVP: &str = "activity-rsvp";
+const MENU: &str = "activity-menu";
 
 pub fn sidebar(this: &mut Oxide, _window: &mut Window, cx: &mut Context<Oxide>) -> AnyElement {
     let theme = this.theme;
@@ -293,8 +297,18 @@ fn activity_row(this: &mut Oxide, row: &ActivityRow, cx: &mut Context<Oxide>) ->
                     .bg(theme.accent),
             )
         })
-        .on_click(
-            cx.listener(move |this, _, _, _| this.send(Action::OpenActivity { id: id.clone() })),
+        .on_click({
+            let id = id.clone();
+            cx.listener(move |this, _, _, _| this.send(Action::OpenActivity { id: id.clone() }))
+        })
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.ui.activity.menu = Some((id.clone(), event.position));
+                this.popup = Some(MENU.into());
+                cx.stop_propagation();
+                cx.notify();
+            }),
         )
         .into_any_element();
     if let Some(mri) = row.call_back.clone() {
@@ -900,12 +914,61 @@ fn range(event: &CalendarEventView) -> String {
 }
 
 /// Dialogs and floating panels of this module, drawn over the window.
+/// The right-click menu of a notification: mark it read or unread, delete it.
 pub fn overlay(
-    _this: &mut Oxide,
+    this: &mut Oxide,
     _window: &mut Window,
-    _cx: &mut Context<Oxide>,
+    cx: &mut Context<Oxide>,
 ) -> Option<AnyElement> {
-    None
+    if !this.popup_open(MENU) {
+        return None;
+    }
+    let (id, position) = this.ui.activity.menu.clone()?;
+    let unread = this
+        .sidebar
+        .as_ref()?
+        .activities
+        .iter()
+        .find(|a| a.id == id)?
+        .unread;
+    let theme = this.theme;
+    let label = tr(if unread {
+        "ui.activity_view.mark_as_read"
+    } else {
+        "ui.activity_view.mark_as_unread"
+    });
+    let read_id = id.clone();
+    let items = div()
+        .flex()
+        .flex_col()
+        .child(
+            widgets::menu_item("activity-menu-read", None, label, &theme).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.close_popup(cx);
+                    this.send(Action::SetActivityRead {
+                        id: read_id.clone(),
+                        read: unread,
+                    });
+                },
+            )),
+        )
+        .child(
+            widgets::menu_item(
+                "activity-menu-delete",
+                Some(Icon::Trash),
+                tr("ui.activity_view.delete"),
+                &theme,
+            )
+            .text_color(theme.danger)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.close_popup(cx);
+                this.send(Action::DeleteActivity { id: id.clone() });
+            })),
+        );
+    let entity = cx.entity().downgrade();
+    Some(context_menu(position, items, &theme, move |_, cx| {
+        let _ = entity.update(cx, |this, cx| this.close_popup(cx));
+    }))
 }
 
 /// A step of `OXIDE_SCRIPT` this module understands: `activity:open <n>` (n-th notification), `activity:more`,

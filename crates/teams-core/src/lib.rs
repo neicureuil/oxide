@@ -111,6 +111,13 @@ pub enum Action {
     OpenActivity {
         id: String,
     },
+    SetActivityRead {
+        id: String,
+        read: bool,
+    },
+    DeleteActivity {
+        id: String,
+    },
     MoreActivity,
     LoadAvatar {
         id: String,
@@ -340,6 +347,10 @@ fn message(app: &App, action: Action) -> Option<Msg> {
         Action::Navigate { nav } => Msg::Navigate(nav),
         Action::SetFilter { filter } => Msg::SetFilter(filter),
         Action::OpenActivity { id } => Msg::Activity(app::activity::ActivityMsg::Open(id)),
+        Action::SetActivityRead { id, read } => {
+            Msg::Activity(app::activity::ActivityMsg::SetRead(id, read))
+        }
+        Action::DeleteActivity { id } => Msg::Activity(app::activity::ActivityMsg::Delete(id)),
         Action::MoreActivity => Msg::Activity(app::activity::ActivityMsg::More),
         Action::LoadAvatar { id, name } => Msg::LoadAvatar(id, name),
         Action::SetTab { tab } => Msg::SetTab(tab),

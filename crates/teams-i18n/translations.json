@@ -491,6 +491,10 @@
     "fr": "Appel manqué de {actor}",
     "en": "Missed call from {actor}"
   },
+  "core.activity.posted": {
+    "fr": "a publié",
+    "en": "posted"
+  },
   "core.activity.reacted_to_a_message": {
     "fr": "a réagi à un message",
     "en": "reacted to a message"
@@ -519,6 +523,10 @@
     "fr": "a envoyé un message",
     "en": "sent a message"
   },
+  "core.activity.sent_an_urgent_message": {
+    "fr": "a envoyé un message urgent",
+    "en": "sent an urgent message"
+  },
   "core.activity.sent_you_an_urgent_message": {
     "fr": "{actor} vous a envoyé un message urgent",
     "en": "{actor} sent you an urgent message"
@@ -535,9 +543,17 @@
     "fr": "a répondu provisoirement",
     "en": "tentatively accepted"
   },
+  "core.activity.the_notification_could_not_be_deleted": {
+    "fr": "La notification n’a pas pu être supprimée.",
+    "en": "The notification could not be deleted."
+  },
   "core.activity.the_notification_could_not_be_marked": {
     "fr": "La notification n’a pas pu être marquée comme lue. Réessayez.",
     "en": "The notification could not be marked as read. Try again."
+  },
+  "core.activity.the_notification_could_not_be_marked_unread": {
+    "fr": "La notification n’a pas pu être marquée comme non lue. Réessayez.",
+    "en": "The notification could not be marked as unread. Try again."
   },
   "core.activity.updated": {
     "fr": "a mis à jour",
@@ -2031,6 +2047,10 @@
     "fr": "Refusée",
     "en": "Declined"
   },
+  "ui.activity_view.delete": {
+    "fr": "Supprimer",
+    "en": "Delete"
+  },
   "ui.activity_view.earlier_notifications": {
     "fr": "Notifications précédentes",
     "en": "Earlier notifications"
@@ -2046,6 +2066,14 @@
   "ui.activity_view.loading_notifications": {
     "fr": "Chargement des notifications…",
     "en": "Loading notifications…"
+  },
+  "ui.activity_view.mark_as_read": {
+    "fr": "Marquer comme lu",
+    "en": "Mark as read"
+  },
+  "ui.activity_view.mark_as_unread": {
+    "fr": "Marquer comme non lu",
+    "en": "Mark as unread"
   },
   "ui.activity_view.meeting_details_aren_t_available": {
     "fr": "Les détails de la réunion ne sont pas disponibles.",
@@ -4663,10 +4691,6 @@
     "fr": "Une discussion coupée n’affiche plus de bannière, sauf pour les mentions et les messages urgents.",
     "en": "A muted chat no longer shows banners, except for mentions and urgent messages."
   },
-  "ui.notification_settings_view.a_preset_rewrites_every_row_below": {
-    "fr": "Un préréglage réécrit toutes les lignes ci-dessous ; modifier une ligne passe en « Personnalisé ».",
-    "en": "A preset rewrites every row below; changing a row switches to “Custom”."
-  },
   "ui.notification_settings_view.all_activity": {
     "fr": "Toute l’activité",
     "en": "All activity"
@@ -4710,6 +4734,10 @@
   "ui.notification_settings_view.cancel": {
     "fr": "Annuler",
     "en": "Cancel"
+  },
+  "ui.notification_settings_view.changing_a_team_row_switches_to_custom": {
+    "fr": "Modifier une ligne d’équipes et de canaux passe le préréglage en « Personnalisé ».",
+    "en": "Changing a teams and channels row switches the preset to “Custom”."
   },
   "ui.notification_settings_view.channel_mentions": {
     "fr": "Mentions du canal",
