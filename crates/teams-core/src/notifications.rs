@@ -1049,7 +1049,7 @@ impl App {
         }
         let me = self.me.as_str();
         let from_me = !me.is_empty() && message.sender_mri().eq_ignore_ascii_case(me);
-        // The open chat is marked read by the feed load this push triggers.
+        // The open chat stays read here; the feed load this push triggers marks it read on the server.
         let open = self.selected.as_ref().is_some_and(|s| s.id() == conv)
             && !self.kept_unread.contains(conv);
         let Some(i) = self.chats.iter().position(|c| c.id == conv) else {
@@ -1058,8 +1058,12 @@ impl App {
         let mut chat = self.chats[i].clone();
         conversations::update_last_message(&mut chat, message);
         let latest = chat.last_message.as_ref().is_some_and(|m| m.id == message.id);
-        if latest && !from_me && !open {
-            chat.is_read = Some(false);
+        if latest && !from_me {
+            if open {
+                self.read_pending.insert(conv.to_owned(), message.id.clone());
+            } else {
+                chat.is_read = Some(false);
+            }
         }
         if chat != self.chats[i] {
             self.chats[i] = chat;
@@ -2056,19 +2060,32 @@ mod tests {
     use super::*;
     use crate::task::Job;
 
+    /// What [`drive_counting`] saw.
+    struct Driven {
+        effects: Vec<Effect>,
+        read_marks: usize,
+    }
     /// Runs `task` and its follow-ups like the core thread (no push subscriptions); returns the effects.
     async fn drive(app: &mut App, task: Task<Msg>) -> Vec<Effect> {
-        let mut effects = Vec::new();
+        drive_counting(app, task).await.effects
+    }
+    /// [`drive`], also counting the read positions written to the server.
+    async fn drive_counting(app: &mut App, task: Task<Msg>) -> Driven {
+        let mut driven = Driven {
+            effects: Vec::new(),
+            read_marks: 0,
+        };
         let mut queue = vec![task];
         let mut steps = 0;
         while let Some(task) = queue.pop() {
             for job in task.0 {
                 match job {
-                    Job::Effect(effect) => effects.push(effect),
+                    Job::Effect(effect) => driven.effects.push(effect),
                     Job::Future(future) => {
                         steps += 1;
                         assert!(steps < 500, "tasks never settle");
                         let msg = future.await;
+                        driven.read_marks += usize::from(matches!(msg, Msg::ReadMarked(_, Ok(()))));
                         queue.push(app.update(msg));
                     }
                     Job::Done(msg) => queue.push(app.update(msg)),
@@ -2076,12 +2093,15 @@ mod tests {
                 }
             }
         }
-        effects
+        driven
     }
     /// A pushed typing indicator: its task is only the 22 s expiry timer, not awaited.
     fn typing_push(msg: &Msg) -> bool {
         matches!(msg, Msg::Notifications(NotificationsMsg::Realtime(_, RealtimeEvent::Request(r)))
             if r.body.contains(teams_chat::receipts::TYPING))
+    }
+    fn chat_read(app: &App, id: &str) -> bool {
+        app.chats.iter().any(|c| c.id == id && !c.is_unread())
     }
     fn banners(effects: &[Effect]) -> Vec<(String, String)> {
         effects
@@ -2097,6 +2117,9 @@ mod tests {
             .collect()
     }
     fn pushed(conv: &str, id: &str, text: &str, mentions: Value) -> teams_chat::Event {
+        pushed_at(conv, id, text, mentions, Utc::now())
+    }
+    fn pushed_at(conv: &str, id: &str, text: &str, mentions: Value, at: DateTime<Utc>) -> teams_chat::Event {
         serde_json::from_value(json!({
             "resourceType": "NewMessage",
             "resourceLink": format!("https://mock/v1/users/ME/conversations/{conv}/messages/{id}"),
@@ -2106,7 +2129,7 @@ mod tests {
                 "content": format!("<p>{text}</p>"),
                 "from": "https://mock/v1/users/ME/contacts/8:orgid:alice",
                 "imdisplayname": "Alice Martin",
-                "originalarrivaltime": Utc::now().to_rfc3339(),
+                "originalarrivaltime": at.to_rfc3339(),
                 "conversationLink": format!("https://mock/v1/users/ME/conversations/{conv}"),
                 "properties": {"mentions": mentions.to_string()},
             }
@@ -2312,6 +2335,34 @@ mod tests {
         let chat = app.chats.iter().find(|c| c.id == other).unwrap();
         assert!(chat.is_unread());
         assert_eq!(chat.last_message.as_ref().unwrap().id, "9101");
+    }
+
+    #[tokio::test]
+    async fn a_message_pushed_into_the_open_chat_is_marked_read_on_the_server() {
+        let mut app = demo().await;
+        let open = app.selected.as_ref().expect("the demo opens a chat").id().to_owned();
+        assert!(chat_read(&app, &open));
+        let task = app.chat_event(pushed(&open, "9102", "Tu es là ?", json!([])));
+        assert!(chat_read(&app, &open), "no unread badge on the chat on screen");
+        let driven = drive_counting(&mut app, task).await;
+        assert_eq!(driven.read_marks, 1, "Teams must not keep it unread");
+        assert!(chat_read(&app, &open));
+    }
+
+    /// Two pushes close together: the feed load of the first may mark only the first read.
+    #[tokio::test]
+    async fn a_read_mark_older_than_the_last_pushed_message_leaves_that_message_to_mark() {
+        let mut app = demo().await;
+        let open = app.selected.clone().expect("the demo opens a chat");
+        let first_at = Utc::now() + chrono::Duration::milliseconds(1);
+        let second_at = first_at + chrono::Duration::milliseconds(1);
+        let (first, second) = (first_at.timestamp_millis().to_string(), second_at.timestamp_millis().to_string());
+        let _ = app.chat_event(pushed_at(open.id(), &first, "Un", json!([]), first_at));
+        let _ = app.chat_event(pushed_at(open.id(), &second, "Deux", json!([]), second_at));
+        for (id, marks) in [(&first, 1), (&second, 1), (&second, 0)] {
+            let task = app.update(Msg::MarkRead(open.clone(), id.clone()));
+            assert_eq!(drive_counting(&mut app, task).await.read_marks, marks, "read up to {id}");
+        }
     }
 
     #[tokio::test]

@@ -272,6 +272,8 @@ pub(crate) struct App {
     hidden_chats: Tracked<HashMap<String, i64>, { feeds::SHELL_SIDEBAR }>,
     /// Marked unread by hand: reading the open feed does not mark them read again.
     kept_unread: HashSet<String>,
+    /// Open chats shown a pushed message the server still counts unread, with that message's id.
+    read_pending: HashMap<String, String>,
     receipts: receipts::ReceiptsState,
     client: Tracked<Option<Client>, { feeds::ALL }>,
     saved_auth: Option<Arc<TeamsAuthenticator>>,
@@ -510,6 +512,7 @@ impl App {
             pinned_order: vec![],
             hidden_chats: Default::default(),
             kept_unread: HashSet::new(),
+            read_pending: HashMap::new(),
             receipts: Default::default(),
             client: Tracked::new(None),
             saved_auth: None,
@@ -770,6 +773,7 @@ impl App {
             pinned_order: _,
             hidden_chats,
             kept_unread: _,
+            read_pending: _,
             receipts,
             client,
             saved_auth: _,
@@ -2256,10 +2260,16 @@ impl App {
                         None => return withdraw,
                     }
                 } else {
+                    let pending = self.read_pending.contains_key(selection.id());
+                    if let Some(pushed) = self.read_pending.get(selection.id())
+                        && reaches(&id, pushed)
+                    {
+                        self.read_pending.remove(selection.id());
+                    }
                     let unread = self
                         .chats
                         .iter()
-                        .position(|c| c.id == selection.id() && c.is_unread());
+                        .position(|c| c.id == selection.id() && (pending || c.is_unread()));
                     let Some(chat) = unread.map(|i| &mut self.chats[i]) else {
                         return withdraw;
                     };
@@ -2937,3 +2947,8 @@ pub(crate) mod harness;
 #[cfg(test)]
 #[path = "app/tests.rs"]
 mod tests;
+
+/// Whether reading up to message `read_to` covers message `id`: chat message ids are arrival times.
+fn reaches(read_to: &str, id: &str) -> bool {
+    read_to.parse::<i64>().unwrap_or(0) >= id.parse::<i64>().unwrap_or(0)
+}
