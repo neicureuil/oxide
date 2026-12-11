@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use teams_chat::Message;
-use teams_i18n::{t, tf};
+use scraper::{ElementRef, Html};
+use teams_i18n::{t, tf, tp};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Attachment {
     pub name: String,
@@ -246,7 +247,14 @@ impl Cache {
 fn body(message: &Message) -> html::Document {
     let mut doc = if message.messagetype == "Text" {
         html::plain(&message.content)
-    } else if let Some(summary) = system_summary(message) {
+    } else if let Some(summary) = system_summary(
+        message,
+        &Context {
+            me: "",
+            meeting: false,
+            name: &Context::bare,
+        },
+    ) {
         html::Document::new(
             vec![Block::Text {
                 runs: vec![html::Run {
@@ -268,8 +276,22 @@ fn body(message: &Message) -> html::Document {
     }
     doc
 }
+/// What a system message's sentence needs from the app.
+pub(crate) struct Context<'a> {
+    pub me: &'a str,
+    /// A meeting chat: its calls are meetings, never missed.
+    pub meeting: bool,
+    /// A person's name from their MRI, given the name the event itself carries.
+    pub name: &'a dyn Fn(&str, Option<&str>) -> String,
+}
+impl Context<'_> {
+    /// Without the app: the names the events carry.
+    fn bare(_: &str, friendly: Option<&str>) -> String {
+        friendly.unwrap_or(t("core.attachments.participant")).to_owned()
+    }
+}
 /// Conversation events carry XML, not a body: a short sentence instead.
-pub(crate) fn system_summary(message: &Message) -> Option<String> {
+pub(crate) fn system_summary(message: &Message, ctx: &Context<'_>) -> Option<String> {
     let kind = &message.messagetype;
     // A meeting's recording and transcript: their content is a JSON or XML record, not a body.
     match kind.as_str() {
@@ -287,22 +309,184 @@ pub(crate) fn system_summary(message: &Message) -> Option<String> {
         Some(html::to_text(&message.content[start..start + end]))
     };
     Some(match event {
-        "AddMember" | "MemberJoined" => t("core.attachments.participants_were_added").into(),
-        "DeleteMember" | "MemberLeft" => {
-            t("core.attachments.a_participant_left_the_conversation").into()
-        }
+        "AddMember" => added(message, ctx)
+            .unwrap_or_else(|| t("core.attachments.participants_were_added").into()),
+        "DeleteMember" => removed(message, ctx)
+            .unwrap_or_else(|| t("core.attachments.a_participant_left_the_conversation").into()),
+        "MemberJoined" | "MemberLeft" => joined_or_left(message, ctx).unwrap_or_else(|| {
+            if event == "MemberJoined" {
+                t("core.attachments.participants_were_added").into()
+            } else {
+                t("core.attachments.a_participant_left_the_conversation").into()
+            }
+        }),
         "TopicUpdate" => match tag("value").filter(|v| !v.is_empty()) {
             Some(topic) => tf!("core.attachments.conversation_renamed", topic = topic),
             None => t("core.attachments.conversation_renamed_2").into(),
         },
         "PictureUpdate" => t("core.attachments.conversation_picture_changed").into(),
         "HistoryDisclosedUpdate" => t("core.attachments.history_visibility_changed").into(),
-        "Call" if message.content.contains("type=\"ended\"") => {
-            t("core.attachments.call_ended").into()
-        }
+        "Call" if message.content.contains("type=\"ended\"") => call_ended(message, ctx),
         "Call" => t("core.attachments.call_started").into(),
         _ => t("core.attachments.conversation_activity").into(),
     })
+}
+/// The XML leaves of a roster event, in order: `initiator`, `target`, `id`, `friendlyname`…
+fn leaves(content: &str) -> Vec<(String, String)> {
+    let doc = Html::parse_fragment(content);
+    doc.root_element()
+        .descendants()
+        .filter_map(ElementRef::wrap)
+        .filter(|e| !e.children().any(|c| c.value().is_element()))
+        .map(|e| {
+            let text: String = e.text().collect();
+            (e.value().name().to_owned(), text.trim().to_owned())
+        })
+        .collect()
+}
+/// A roster event's initiator, targets (without the initiator) and the names it carries, as the web client reads them.
+struct Roster {
+    initiator: Option<String>,
+    targets: Vec<String>,
+    names: HashMap<String, String>,
+    event_time: i64,
+    share_history_time: i64,
+}
+impl Roster {
+    fn of(message: &Message) -> Self {
+        let mut roster = Roster {
+            initiator: None,
+            targets: vec![],
+            names: HashMap::new(),
+            event_time: -1,
+            share_history_time: -1,
+        };
+        let mut id = String::new();
+        for (tag, text) in leaves(&message.content) {
+            match tag.as_str() {
+                "initiator" => roster.initiator = Some(text),
+                "target" => {
+                    id.clear();
+                    if roster.initiator.as_deref() != Some(text.as_str()) {
+                        roster.targets.push(text);
+                    }
+                }
+                "eventtime" => roster.event_time = text.parse().unwrap_or(-1),
+                "sharehistorytime" => roster.share_history_time = text.parse().unwrap_or(-1),
+                "id" => id = text,
+                "friendlyname" if !id.is_empty() => {
+                    roster.names.insert(std::mem::take(&mut id), text);
+                }
+                _ => {}
+            }
+        }
+        roster
+    }
+    fn name(&self, ctx: &Context<'_>, mri: &str) -> String {
+        (ctx.name)(mri, self.names.get(mri).map(String::as_str).filter(|n| !n.is_empty()))
+    }
+}
+/// « Alice », « Alice et Bob » or « Alice et 2 autres », as the web client lists people.
+fn people(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => tf!("core.attachments.two_people", first = first, second = second),
+        [first, rest @ ..] => format!("{first}{}", tp!("core.app.and_others", rest.len())),
+    }
+}
+fn added(message: &Message, ctx: &Context<'_>) -> Option<String> {
+    let roster = Roster::of(message);
+    let initiator = roster.initiator.as_deref()?;
+    if roster.targets.is_empty() {
+        let people = roster.name(ctx, initiator);
+        return Some(tf!("core.attachments.member_joined_one", people = people));
+    }
+    let initiator = roster.name(ctx, initiator);
+    let names: Vec<_> = roster.targets.iter().map(|m| roster.name(ctx, m)).collect();
+    let targets = people(&names);
+    let share = roster.share_history_time;
+    Some(if share < 0 {
+        tf!("core.attachments.member_added", initiator = initiator, targets = targets)
+    } else if share == 0 {
+        tf!("core.attachments.member_added_all_history", initiator = initiator, targets = targets)
+    } else {
+        let days = ((roster.event_time - share) as f64 / 86_400_000.0).round() as i64;
+        tp!("core.attachments.member_added_history_days", days.max(1), initiator = initiator, targets = targets)
+    })
+}
+/// Left on one's own, removed by someone, or removed by the service (the conversation as initiator).
+fn removed(message: &Message, ctx: &Context<'_>) -> Option<String> {
+    let roster = Roster::of(message);
+    let initiator = roster.initiator.as_deref()?;
+    let names: Vec<_> = roster.targets.iter().map(|m| roster.name(ctx, m)).collect();
+    let by_system = message.conversation_id() == Some(initiator);
+    Some(match (names.len(), by_system) {
+        (0, _) => tf!("core.attachments.member_left", person = roster.name(ctx, initiator)),
+        (1, true) => tf!("core.attachments.member_removed_by_system_one", people = people(&names)),
+        (_, true) => tf!("core.attachments.member_removed_by_system_many", people = people(&names)),
+        _ => tf!(
+            "core.attachments.member_removed",
+            initiator = roster.name(ctx, initiator),
+            targets = people(&names)
+        ),
+    })
+}
+/// Meeting roster changes carry JSON: `{"members":[{"id","friendlyname"}]}`.
+fn joined_or_left(message: &Message, ctx: &Context<'_>) -> Option<String> {
+    let value: Value = serde_json::from_str(&message.content).ok()?;
+    let names: Vec<_> = value["members"]
+        .as_array()?
+        .iter()
+        .filter_map(|m| {
+            let id = m["id"].as_str()?;
+            Some((ctx.name)(id, m["friendlyname"].as_str().filter(|n| !n.is_empty())))
+        })
+        .collect();
+    let people = people(&names);
+    Some(match (message.messagetype.ends_with("MemberJoined"), names.len()) {
+        (_, 0) => return None,
+        (true, 1) => tf!("core.attachments.member_joined_one", people = people),
+        (true, _) => tf!("core.attachments.member_joined_many", people = people),
+        (false, 1) => tf!("core.attachments.no_access_one", people = people),
+        (false, _) => tf!("core.attachments.no_access_many", people = people),
+    })
+}
+/// « Appel terminé 1 min 5 s », or « Appel manqué » for a 1:1 call nobody else joined that I did not start.
+fn call_ended(message: &Message, ctx: &Context<'_>) -> String {
+    let leaves = leaves(&message.content);
+    let participants = leaves.iter().filter(|(tag, _)| tag == "name").count();
+    let duration = leaves
+        .iter()
+        .rev()
+        .find(|(tag, _)| tag == "duration")
+        .and_then(|(_, d)| d.parse::<u64>().ok())
+        .filter(|d| *d > 0);
+    let Some(duration) = duration.filter(|_| participants > 0) else {
+        return t("core.attachments.call_ended").into();
+    };
+    if !ctx.meeting && participants < 2 && message.sender_mri() != ctx.me {
+        return t("core.attachments.call_missed").into();
+    }
+    let duration = call_duration(duration);
+    if ctx.meeting {
+        tf!("core.attachments.meeting_ended_after", duration = duration)
+    } else {
+        tf!("core.attachments.call_ended_after", duration = duration)
+    }
+}
+/// « 1 h 2 min 5 s » (« 1h 2m 5s » in English), without the zero parts.
+fn call_duration(seconds: u64) -> String {
+    [
+        (seconds / 3600, "core.attachments.duration_hours"),
+        (seconds / 60 % 60, "core.attachments.duration_minutes"),
+        (seconds % 60, "core.attachments.duration_seconds"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, key)| teams_i18n::fill(t(key), &[("n", n.to_string())]))
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 fn with_previews(mut images: Vec<InlineImage>, files: &[Attachment]) -> Vec<InlineImage> {
     for file in files.iter().filter(|f| !f.deleted).cloned() {
@@ -333,16 +517,87 @@ mod tests {
             "RichText/Media_CallTranscript",
             r#"{"scopeId":"a","callId":"b","originatorParticipantId":"c"}"#,
         );
+        let ctx = context(false);
         assert_eq!(
-            system_summary(&transcript).as_deref(),
+            system_summary(&transcript, &ctx).as_deref(),
             Some(t("core.attachments.transcript_available"))
         );
         let recording = message("RichText/Media_CallRecording", "<URIObject/>");
         assert_eq!(
-            system_summary(&recording).as_deref(),
+            system_summary(&recording, &ctx).as_deref(),
             Some(t("core.attachments.recording_available"))
         );
-        assert_eq!(system_summary(&message("RichText/Html", "<p>x</p>")), None);
+        assert_eq!(system_summary(&message("RichText/Html", "<p>x</p>"), &ctx), None);
+    }
+    fn context(meeting: bool) -> Context<'static> {
+        fn name(mri: &str, carried: Option<&str>) -> String {
+            match mri {
+                "8:orgid:me" => "Vous".into(),
+                "8:orgid:alice" => "Alice".into(),
+                _ => carried.unwrap_or("Participant").into(),
+            }
+        }
+        Context {
+            me: "8:orgid:me",
+            meeting,
+            name: &name,
+        }
+    }
+    fn event(kind: &str, from: &str, content: &str) -> Message {
+        serde_json::from_value(json!({
+            "messagetype": kind, "from": from, "content": content,
+            "conversationLink": "https://x/v1/users/ME/conversations/19:chat@thread.v2",
+        }))
+        .unwrap()
+    }
+    #[test]
+    fn roster_events_name_who_added_left_or_was_removed() {
+        let ctx = context(false);
+        let summary = |kind: &str, content: &str| {
+            system_summary(&event(kind, "", content), &ctx).unwrap()
+        };
+        assert_eq!(
+            summary("ThreadActivity/AddMember", "<addmember><eventtime>1</eventtime><initiator>8:orgid:alice</initiator><target>8:orgid:bob</target><detailedtargetinfo><id>8:orgid:bob</id><friendlyName>Bob</friendlyName></detailedtargetinfo></addmember>"),
+            "Alice a ajouté Bob à la conversation."
+        );
+        assert_eq!(
+            summary("ThreadActivity/AddMember", "<addmember><eventtime>172800000</eventtime><initiator>8:orgid:alice</initiator><sharehistorytime>1</sharehistorytime><target>8:orgid:me</target><target>8:orgid:x</target><target>8:orgid:y</target></addmember>"),
+            "Alice a ajouté Vous et 2 autres à la conversation et a partagé l’historique des conversations depuis les 2 derniers jours."
+        );
+        assert_eq!(
+            summary("ThreadActivity/AddMember", "<addmember><initiator>8:orgid:alice</initiator></addmember>"),
+            "Alice a rejoint la conversation."
+        );
+        assert_eq!(
+            summary("ThreadActivity/DeleteMember", "<deletemember><initiator>8:orgid:alice</initiator><target>8:orgid:alice</target></deletemember>"),
+            "Alice a quitté la conversation."
+        );
+        assert_eq!(
+            summary("ThreadActivity/DeleteMember", "<deletemember><initiator>8:orgid:alice</initiator><target>8:orgid:me</target><target>8:orgid:z</target></deletemember>"),
+            "Alice a supprimé Vous et Participant de la conversation."
+        );
+        assert_eq!(
+            summary("ThreadActivity/DeleteMember", "<deletemember><initiator>19:chat@thread.v2</initiator><target>8:orgid:alice</target></deletemember>"),
+            "Alice a été supprimé de la conversation."
+        );
+        assert_eq!(
+            summary("ThreadActivity/MemberLeft", r#"{"members":[{"id":"8:orgid:q","friendlyname":"Quentin"}]}"#),
+            "Quentin n’a plus accès à la conversation."
+        );
+    }
+    #[test]
+    fn ended_calls_show_their_duration_or_that_they_were_missed() {
+        let ended = |from: &str, parts: &str, meeting: bool| {
+            let content = format!(r#"<partlist type="ended" alt="">{parts}</partlist>"#);
+            system_summary(&event("Event/Call", from, &content), &context(meeting)).unwrap()
+        };
+        let one = r#"<part identity="8:orgid:alice"><name>8:orgid:alice</name><duration>65</duration></part>"#;
+        let two = format!(r#"{one}<part identity="8:orgid:me"><name>8:orgid:me</name><duration>3725</duration></part>"#);
+        assert_eq!(ended("8:orgid:alice", one, false), "Appel manqué");
+        assert_eq!(ended("8:orgid:me", one, false), "Appel terminé 1 min 5 s");
+        assert_eq!(ended("8:orgid:alice", &two, false), "Appel terminé 1 h 2 min 5 s");
+        assert_eq!(ended("8:orgid:alice", one, true), "La réunion est terminée : 1 min 5 s");
+        assert_eq!(ended("8:orgid:alice", "", false), "Appel terminé.");
     }
 
     #[test]

@@ -185,12 +185,18 @@ pub(crate) struct InlineImage {
 impl InlineImage {
     /// The `<img>` the web client writes for a pasted image.
     pub(crate) fn tag(&self) -> String {
+        let url = escape_attr(&self.url);
+        let id = escape_attr(self.object_id().unwrap_or_default());
         format!(
-            "<img src=\"{}\" width=\"{}\" height=\"{}\" alt=\"image\" itemscope=\"\" itemtype=\"http://schema.skype.com/AMSImage\">",
-            escape_attr(&self.url),
+            "<img src=\"{url}\" width=\"{}\" height=\"{}\" alt=\"image\" itemscope=\"\" itemtype=\"http://schema.skype.com/AMSImage\" id=\"{id}\" itemid=\"{id}\" href=\"{url}\" target-src=\"{url}\">",
             self.width,
             self.height
         )
+    }
+    /// The AMS object id in `…/v1/objects/{id}/views/…`, listed in the message's `amsreferences`.
+    pub(crate) fn object_id(&self) -> Option<&str> {
+        let (_, rest) = self.url.split_once("/objects/")?;
+        rest.split('/').next().filter(|id| !id.is_empty())
     }
 }
 enum PendingState {
@@ -1159,6 +1165,19 @@ impl App {
                 PendingState::Ready(Uploaded::Image(image)) if p.id == id => Some(image),
                 _ => None,
             })
+    }
+    /// AMS ids of the draft's pasted images, sent as the message's `amsreferences`.
+    pub(crate) fn draft_ams_references(&self) -> Vec<String> {
+        self.files
+            .attachments
+            .get(&self.draft_key())
+            .into_iter()
+            .flatten()
+            .filter_map(|p| match &p.state {
+                PendingState::Ready(Uploaded::Image(image)) => image.object_id().map(str::to_owned),
+                _ => None,
+            })
+            .collect()
     }
     pub(crate) fn has_attachments(&self) -> bool {
         self.files

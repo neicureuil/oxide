@@ -424,6 +424,8 @@ pub struct MessageView {
     /// Marked Important or Urgent by its sender.
     pub importance: super::conversation::Importance,
     pub deleted: bool,
+    /// Shown as « Modifié » beside its time.
+    pub edited: bool,
     pub editing: bool,
     /// The body as flat text runs: for copy and height estimates.
     pub runs: Vec<RunView>,
@@ -1160,7 +1162,7 @@ impl App {
             .as_ref()
             .map(|m| {
                 // Calls and roster changes carry XML: their sentence, not the ids in it.
-                if let Some(summary) = crate::attachments::system_summary(m) {
+                if let Some(summary) = self.system_text(m, c.is_meeting()) {
                     return summary;
                 }
                 format!(
@@ -1238,6 +1240,33 @@ impl App {
             names
         })
     }
+    /// A call or roster event of the open conversation as its italic sentence, which the cached rendering cannot name.
+    fn system_runs(&self, m: &Message) -> Option<(Vec<html::Run>, Vec<html::Block>)> {
+        let meeting = m.messagetype == "Event/Call"
+            && matches!(self.selected.as_ref(), Some(Selection::Chat(id))
+                if self.chats.iter().any(|c| &c.id == id && c.is_meeting()));
+        let run = html::Run {
+            text: self.system_text(m, meeting)?,
+            italic: true,
+            ..Default::default()
+        };
+        Some((vec![run.clone()], vec![html::Block::Text { runs: vec![run] }]))
+    }
+    /// The sentence of a call or roster event, naming its people.
+    pub(crate) fn system_text(&self, m: &Message, meeting: bool) -> Option<String> {
+        let name = |mri: &str, friendly: Option<&str>| match friendly {
+            Some(carried) if !mri.eq_ignore_ascii_case(&self.me) => {
+                self.known_name(mri).unwrap_or_else(|| carried.to_owned())
+            }
+            _ => self.person_name(mri),
+        };
+        let ctx = crate::attachments::Context {
+            me: &self.me,
+            meeting,
+            name: &name,
+        };
+        crate::attachments::system_summary(m, &ctx)
+    }
     fn person_name(&self, mri: &str) -> String {
         if mri.eq_ignore_ascii_case(&self.me) {
             return t("core.view.you_2").into();
@@ -1292,6 +1321,11 @@ impl App {
         let stamp = sent_at(m);
         let deleted = m.is_deleted();
         let rendered = self.conv.rendered().get(m);
+        let system = self.system_runs(m);
+        let (runs, blocks) = match &system {
+            Some((runs, blocks)) => (runs, blocks),
+            None => (&rendered.runs, &rendered.blocks),
+        };
         let pending = self.reacting_to(&m.id);
         let read_only = self.read_only();
         let can_react = !pending && !read_only && self.conv.reactions_ready();
@@ -1360,16 +1394,13 @@ impl App {
                 super::conversation::Importance::of(m)
             },
             deleted,
+            edited: !deleted && m.is_edited(),
             editing: self.conv.editing() == Some(&m.id),
-            runs: if deleted {
-                vec![]
-            } else {
-                run_views(&rendered.runs)
-            },
+            runs: if deleted { vec![] } else { run_views(runs) },
             blocks: if deleted {
                 vec![]
             } else {
-                self.message_blocks(m, &rendered.blocks)
+                self.message_blocks(m, blocks)
             },
             images,
             files: if deleted {
@@ -1998,6 +2029,7 @@ mod sidebar_tests {
             Msg::RichDraftChanged(..) => "RichDraftChanged",
             Msg::ReplaceDraft { .. } => "ReplaceDraft",
             Msg::Edit(_) => "Edit",
+            Msg::Quote(_) => "Quote",
             Msg::CancelEdit => "CancelEdit",
             Msg::SaveEdit => "SaveEdit",
             Msg::EditSaved { .. } => "EditSaved",
@@ -2195,6 +2227,7 @@ mod sidebar_tests {
             }
             .into(),
             C::ReactionReady.into(),
+            Msg::Quote("m1".into()),
             Msg::Edit("m2".into()),
             Msg::DraftChanged("modifié".into()),
             Msg::CancelEdit,
@@ -2516,6 +2549,7 @@ mod sidebar_tests {
             "Reacted",
             "ReactionReady",
             "Edit",
+            "Quote",
             "CancelEdit",
             "SaveEdit",
             "EditSaved",
@@ -2908,7 +2942,7 @@ mod sidebar_tests {
             }}))
             .unwrap(),
         ];
-        assert_eq!(app.sidebar().chats[0].preview, "Appel terminé.");
+        assert_eq!(app.sidebar().chats[0].preview, "Appel terminé 42 s");
     }
 
     #[test]

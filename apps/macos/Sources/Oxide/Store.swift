@@ -168,6 +168,7 @@ final class Store {
         let excerpt = words.count > 160 ? words.prefix(160) + "…" : words
         let author = message.mine ? L("ui.store.you") : message.sender
         let line = L("ui.store.text", ["author": author, "excerpt": excerpt])
+        send(.quote(id: message.id))
         Self.replyEdits(quoting: line).forEach(send)
         focusComposer()
     }

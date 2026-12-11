@@ -1879,3 +1879,37 @@ async fn apply_until_feed_loaded(h: &mut super::harness::Harness) -> (bool, Task
         return (append, task);
     }
 }
+
+#[test]
+fn horizons_end_with_the_client_id_as_the_web_client_writes_it() {
+    let message = |id: Option<&str>| -> Message {
+        serde_json::from_value(serde_json::json!({ "id": "1", "clientmessageid": id })).unwrap()
+    };
+    assert_eq!(horizon_client_id(Some(&message(Some("42")))), "42");
+    assert_eq!(horizon_client_id(Some(&message(Some("lie_42")))), "42");
+    assert_eq!(horizon_client_id(Some(&message(None))), "0");
+    assert_eq!(horizon_client_id(None), "0");
+}
+#[test]
+fn a_quoted_answer_goes_out_as_the_web_clients_reply_quote() {
+    let mut app = App::empty();
+    *app.selected = Some(selection("alice"));
+    *app.conv.test_messages() = vec![serde_json::from_value(serde_json::json!({
+        "id": "42", "from": "8:orgid:alice", "imdisplayname": "Alice <A>",
+        "originalarrivaltime": "2023-11-14T22:13:20Z", "content": "<p>Le build\npasse ?</p>"
+    }))
+    .unwrap()];
+    let _ = app.update(Msg::Quote("42".into()));
+    let mut html = "<blockquote>Alice : Le build passe ?</blockquote><p>Oui</p>".to_owned();
+    let quoted = app.reply_quote(&mut html);
+    assert_eq!(
+        html,
+        r#"<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="42"><strong itemprop="mri" itemid="8:orgid:alice">Alice &lt;A&gt;</strong><span itemprop="time" itemid="1700000000000"></span><p itemprop="preview">Le build passe ?</p></blockquote><p>Oui</p>"#
+    );
+    assert_eq!(
+        quoted.as_deref(),
+        Some(r#"[{"messageId":"42","sender":"8:orgid:alice","time":"1700000000000"}]"#)
+    );
+    let mut deleted = "<p>Oui</p>".to_owned();
+    assert_eq!(app.reply_quote(&mut deleted), None, "the quote line was removed");
+}

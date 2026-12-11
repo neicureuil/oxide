@@ -105,6 +105,7 @@ fn reply(this: &mut Oxide, msg: &MessageView, kind: &RowKind, cx: &mut Context<O
     match kind {
         RowKind::Post(post) => this.send(Action::OpenReply { post: post.clone() }),
         RowKind::Bubble | RowKind::Reply => {
+            this.send(Action::Quote { id: msg.id.clone() });
             for action in reply_edits(&quote_line(msg)) {
                 this.send(action);
             }
@@ -282,6 +283,15 @@ fn bubble_card(
         .into_any_element()
 }
 
+/// « 20:12 », or « 20:12 · Modifié » once edited.
+fn time_label(msg: &MessageView) -> String {
+    if msg.edited {
+        format!("{} · {}", msg.time, tr("ui.message_row.edited"))
+    } else {
+        msg.time.clone()
+    }
+}
+
 /// Space between a bubble's edge and its content.
 const BUBBLE_PADDING: f32 = 14.;
 
@@ -298,7 +308,7 @@ fn meta(
     let time = div()
         .text_size(px(12.))
         .text_color(theme.muted)
-        .child(msg.time.clone());
+        .child(time_label(msg));
     let author = if msg.mine && bubble {
         time.into_any_element()
     } else {
@@ -315,7 +325,7 @@ fn meta(
             .child(crate::feed_select::author_line(
                 &msg.id,
                 name,
-                format!(" · {}", msg.time),
+                format!(" · {}", time_label(msg)),
                 gpui::HighlightStyle {
                     color: Some(theme.text),
                     font_weight: Some(FontWeight::SEMIBOLD),
@@ -891,6 +901,7 @@ mod tests {
             subject: None,
             importance: Importance::Standard,
             deleted: false,
+            edited: false,
             editing: false,
             runs: vec![],
             blocks: vec![],

@@ -276,6 +276,10 @@ pub enum Action {
     Edit {
         id: String,
     },
+    /// The draft's quote line answers message `id`: sent as the web client's Reply quote.
+    Quote {
+        id: String,
+    },
     CancelEdit,
     SaveEdit,
     Delete {
@@ -406,6 +410,7 @@ fn message(app: &App, action: Action) -> Option<Msg> {
         Action::CreateChat => Msg::CreateChat,
         Action::React { id, key } => ConversationMsg::React { id, key }.into(),
         Action::Edit { id } => Msg::Edit(id),
+        Action::Quote { id } => Msg::Quote(id),
         Action::CancelEdit => Msg::CancelEdit,
         Action::SaveEdit => Msg::SaveEdit,
         Action::Delete { id } => ConversationMsg::Delete(id).into(),

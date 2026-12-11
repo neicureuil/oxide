@@ -6526,6 +6526,10 @@ public struct MessageView: Equatable, Hashable {
      */
     public var importance: Importance
     public var deleted: Bool
+    /**
+     * Shown as « Modifié » beside its time.
+     */
+    public var edited: Bool
     public var editing: Bool
     /**
      * The body as flat text runs: for copy and height estimates.
@@ -6555,7 +6559,10 @@ public struct MessageView: Equatable, Hashable {
          */senderPresence: PresenceView?, mine: Bool, time: String, day: String, subject: String?, 
         /**
          * Marked Important or Urgent by its sender.
-         */importance: Importance, deleted: Bool, editing: Bool, 
+         */importance: Importance, deleted: Bool, 
+        /**
+         * Shown as « Modifié » beside its time.
+         */edited: Bool, editing: Bool, 
         /**
          * The body as flat text runs: for copy and height estimates.
          */runs: [RunView], blocks: [BlockView], images: [ImageView], files: [FileView], linkPreview: LinkPreviewView?, reactions: [ReactionView], 
@@ -6576,6 +6583,7 @@ public struct MessageView: Equatable, Hashable {
         self.subject = subject
         self.importance = importance
         self.deleted = deleted
+        self.edited = edited
         self.editing = editing
         self.runs = runs
         self.blocks = blocks
@@ -6616,6 +6624,7 @@ public struct FfiConverterTypeMessageView: FfiConverterRustBuffer {
                 subject: FfiConverterOptionString.read(from: &buf), 
                 importance: FfiConverterTypeImportance.read(from: &buf), 
                 deleted: FfiConverterBool.read(from: &buf), 
+                edited: FfiConverterBool.read(from: &buf), 
                 editing: FfiConverterBool.read(from: &buf), 
                 runs: FfiConverterSequenceTypeRunView.read(from: &buf), 
                 blocks: FfiConverterSequenceTypeBlockView.read(from: &buf), 
@@ -6642,6 +6651,7 @@ public struct FfiConverterTypeMessageView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.subject, into: &buf)
         FfiConverterTypeImportance.write(value.importance, into: &buf)
         FfiConverterBool.write(value.deleted, into: &buf)
+        FfiConverterBool.write(value.edited, into: &buf)
         FfiConverterBool.write(value.editing, into: &buf)
         FfiConverterSequenceTypeRunView.write(value.runs, into: &buf)
         FfiConverterSequenceTypeBlockView.write(value.blocks, into: &buf)
@@ -9820,6 +9830,11 @@ public enum Action: Equatable, Hashable {
     )
     case edit(id: String
     )
+    /**
+     * The draft's quote line answers message `id`: sent as the web client's Reply quote.
+     */
+    case quote(id: String
+    )
     case cancelEdit
     case saveEdit
     case delete(id: String
@@ -10021,20 +10036,23 @@ public struct FfiConverterTypeAction: FfiConverterRustBuffer {
         case 63: return .edit(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 64: return .cancelEdit
-        
-        case 65: return .saveEdit
-        
-        case 66: return .delete(id: try FfiConverterString.read(from: &buf)
+        case 64: return .quote(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 67: return .retryImage(src: try FfiConverterString.read(from: &buf)
+        case 65: return .cancelEdit
+        
+        case 66: return .saveEdit
+        
+        case 67: return .delete(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 68: return .showMessages(ids: try FfiConverterSequenceString.read(from: &buf)
+        case 68: return .retryImage(src: try FfiConverterString.read(from: &buf)
         )
         
-        case 69: return .openUrl(url: try FfiConverterString.read(from: &buf)
+        case 69: return .showMessages(ids: try FfiConverterSequenceString.read(from: &buf)
+        )
+        
+        case 70: return .openUrl(url: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -10349,31 +10367,36 @@ public struct FfiConverterTypeAction: FfiConverterRustBuffer {
             FfiConverterString.write(id, into: &buf)
             
         
-        case .cancelEdit:
+        case let .quote(id):
             writeInt(&buf, Int32(64))
+            FfiConverterString.write(id, into: &buf)
+            
         
-        
-        case .saveEdit:
+        case .cancelEdit:
             writeInt(&buf, Int32(65))
         
         
-        case let .delete(id):
+        case .saveEdit:
             writeInt(&buf, Int32(66))
+        
+        
+        case let .delete(id):
+            writeInt(&buf, Int32(67))
             FfiConverterString.write(id, into: &buf)
             
         
         case let .retryImage(src):
-            writeInt(&buf, Int32(67))
+            writeInt(&buf, Int32(68))
             FfiConverterString.write(src, into: &buf)
             
         
         case let .showMessages(ids):
-            writeInt(&buf, Int32(68))
+            writeInt(&buf, Int32(69))
             FfiConverterSequenceString.write(ids, into: &buf)
             
         
         case let .openUrl(url):
-            writeInt(&buf, Int32(69))
+            writeInt(&buf, Int32(70))
             FfiConverterString.write(url, into: &buf)
             
         }
@@ -20342,6 +20365,18 @@ public func mediaScreenThumbnail(source: ScreenSourceView, maxWidth: UInt32) -> 
     )
 })
 }
+/**
+ * Bounds the previews' decoded pixels: a front end keeping each picture twice (in memory and on the
+ * GPU, as GPUI does) halves the defaults to stay within the same total. Set before the core boots.
+ */
+public func setImageBudget(totalBytes: UInt64, retainedBytes: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_teams_core_fn_func_set_image_budget(
+        FfiConverterUInt64.lower(totalBytes),
+        FfiConverterUInt64.lower(retainedBytes),uniffiCallStatus
+    )
+}
+}
 public func rustMemory() -> RustMemory  {
     return try!  FfiConverterTypeRustMemory_lift(try! rustCall() {
         uniffiCallStatus in
@@ -20408,6 +20443,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_teams_core_checksum_func_media_screen_thumbnail() != 64688) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_teams_core_checksum_func_set_image_budget() != 41559) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_teams_core_checksum_func_rust_memory() != 6749) {

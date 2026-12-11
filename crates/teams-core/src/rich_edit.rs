@@ -457,12 +457,20 @@ impl App {
             *self.notice = Some(notice);
             return Task::none();
         }
-        let Some(html) = self.edited_html() else {
+        let (Some(html), Some(original)) = (self.edited_html(), self.conv.find_message(&id)) else {
             return Task::none();
         };
-        let mut message =
-            OutgoingMessage::html(client_message_id(), html.clone(), &*self.display_name);
+        let mut message = OutgoingMessage::edit_of(
+            original,
+            client_message_id,
+            html.clone(),
+            &*self.display_name,
+        );
         message.properties.mentions = self.composer_mentions();
+        if let Some(links) = self.draft_links() {
+            message.properties.links = links;
+        }
+        message.amsreferences = self.draft_ams_references();
         let generation = self.generation;
         Task::perform(
             async move {

@@ -29,6 +29,8 @@ pub(super) struct ComposerState {
     pub formats: HashMap<String, Vec<super::formatting::ComposerFormat>>,
     /// What the message being edited sends back as posted.
     pub edited: Option<super::rich_edit::Posted>,
+    /// The message each draft answers, whose quote line goes out as a Reply quote.
+    pub quotes: HashMap<String, String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct MentionRange {

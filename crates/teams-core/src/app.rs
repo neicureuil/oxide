@@ -453,6 +453,7 @@ pub(crate) enum Msg {
     Send,
     /// Edits one of my messages in the rich draft, the open draft put aside meanwhile.
     Edit(String),
+    Quote(String),
     CancelEdit,
     SaveEdit,
     EditSaved {
@@ -2007,6 +2008,11 @@ impl App {
                 Task::none()
             }
             Msg::Edit(id) => self.begin_edit(id),
+            Msg::Quote(id) => {
+                let key = self.draft_key();
+                self.composer.quotes.insert(key, id);
+                Task::none()
+            }
             Msg::CancelEdit => self.end_edit(),
             Msg::SaveEdit => self.save_edit(),
             Msg::EditSaved {
@@ -2062,6 +2068,7 @@ impl App {
                 } else {
                     self.composer_html()
                 };
+                let quoted = self.reply_quote(&mut html);
                 let cards = self.take_extension_cards();
                 let cards_json = cards.as_ref().map(|(_, list)| {
                     let (markup, json) = extensions::cards_markup(list);
@@ -2079,6 +2086,8 @@ impl App {
                     message.properties.links = links;
                 }
                 message.properties.mentions = self.composer_mentions();
+                message.amsreferences = self.draft_ams_references();
+                message.properties.quoted_messages = quoted;
                 message.properties.subject = self.conv.subject().to_owned();
                 message.properties.importance = self.conv.importance().wire().to_owned();
                 Task::perform(
@@ -2139,6 +2148,7 @@ impl App {
                         {
                             self.composer.tokens.remove(&key);
                             self.composer.formats.remove(&key);
+                            self.composer.quotes.remove(&key);
                         }
                         if self.selected.as_ref() == Some(&selection) {
                             return Task::batch([self.load_feed(false), self.load_workspace()]);
@@ -2327,7 +2337,15 @@ impl App {
                     }),
                     self.read_conversation_activities(selection.id()),
                 ]);
-                let horizon = format!("{id};{};{id}", chrono::Utc::now().timestamp_millis());
+                let read = self.conv.find_message(&id).or_else(|| {
+                    let chat = self.chats.iter().find(|c| c.id == selection.id())?;
+                    chat.last_message.as_ref().filter(|m| m.id == id)
+                });
+                let horizon = format!(
+                    "{id};{};{}",
+                    chrono::Utc::now().timestamp_millis(),
+                    horizon_client_id(read)
+                );
                 let mut clear_bookmark = false;
                 if let Selection::Channel { team, channel } = &selection {
                     let me = self.me.clone();
@@ -3078,6 +3096,40 @@ fn short_time(iso: &str) -> String {
         .map(|t| t.with_timezone(&Local).format("%H:%M").to_string())
         .unwrap_or_default()
 }
+impl App {
+    /// Swaps the quote line opening `html` for the Reply quote of the message it answers, as the web client sends it; its `qtdMsgs`.
+    fn reply_quote(&self, html: &mut String) -> Option<String> {
+        const OPEN: &str = "<blockquote";
+        const CLOSE: &str = "</blockquote>";
+        let quoted = self.conv.find_message(self.composer.quotes.get(&self.draft_key())?)?;
+        let end = OPEN.len() + html.strip_prefix(OPEN)?.find(CLOSE)? + CLOSE.len();
+        let sender = quoted.sender_mri();
+        let name = match quoted.imdisplayname.as_deref().filter(|n| !n.is_empty()) {
+            Some(name) => name.to_owned(),
+            None if sender.eq_ignore_ascii_case(&self.me) => self.display_name.to_string(),
+            None => self.known_name(sender).unwrap_or_default(),
+        };
+        let time = view::arrival_ms(quoted).unwrap_or_default();
+        let words = html::to_text(&quoted.content).split_whitespace().collect::<Vec<_>>().join(" ");
+        // The web client's 300 characters, the last one an ellipsis.
+        let preview = if words.chars().count() > 300 {
+            words.chars().take(299).chain(['…']).collect()
+        } else {
+            words
+        };
+        html.replace_range(
+            ..end,
+            &format!(
+                r#"<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="{}"><strong itemprop="mri" itemid="{}">{}</strong><span itemprop="time" itemid="{time}"></span><p itemprop="preview">{}</p></blockquote>"#,
+                escape_attr(&quoted.id),
+                escape_attr(sender),
+                escape(&name),
+                escape(&preview),
+            ),
+        );
+        Some(serde_json::json!([{"messageId": quoted.id, "sender": sender, "time": time.to_string()}]).to_string())
+    }
+}
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -3099,6 +3151,13 @@ pub(crate) mod harness;
 #[path = "app/tests.rs"]
 mod tests;
 
+/// Third field of a consumption horizon, as the web client: the client id after any `_` prefix, else "0".
+fn horizon_client_id(message: Option<&Message>) -> &str {
+    match message.and_then(|m| m.clientmessageid.as_deref()) {
+        Some(id) if !id.is_empty() => id.split_once('_').map_or(id, |(_, rest)| rest),
+        _ => "0",
+    }
+}
 /// Whether reading up to message `read_to` covers message `id`: chat message ids are arrival times.
 fn reaches(read_to: &str, id: &str) -> bool {
     read_to.parse::<i64>().unwrap_or(0) >= id.parse::<i64>().unwrap_or(0)

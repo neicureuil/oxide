@@ -679,6 +679,14 @@
     "fr": "Appel terminé.",
     "en": "Call ended."
   },
+  "core.attachments.call_ended_after": {
+    "fr": "Appel terminé {duration}",
+    "en": "Call ended {duration}"
+  },
+  "core.attachments.call_missed": {
+    "fr": "Appel manqué",
+    "en": "Call missed"
+  },
   "core.attachments.call_started": {
     "fr": "Appel démarré.",
     "en": "Call started."
@@ -699,9 +707,77 @@
     "fr": "Nom de la conversation modifié.",
     "en": "Conversation renamed."
   },
+  "core.attachments.duration_hours": {
+    "fr": "{n} h",
+    "en": "{n}h"
+  },
+  "core.attachments.duration_minutes": {
+    "fr": "{n} min",
+    "en": "{n}m"
+  },
+  "core.attachments.duration_seconds": {
+    "fr": "{n} s",
+    "en": "{n}s"
+  },
   "core.attachments.history_visibility_changed": {
     "fr": "Visibilité de l’historique modifiée.",
     "en": "History visibility changed."
+  },
+  "core.attachments.meeting_ended_after": {
+    "fr": "La réunion est terminée : {duration}",
+    "en": "Meeting ended: {duration}"
+  },
+  "core.attachments.member_added": {
+    "fr": "{initiator} a ajouté {targets} à la conversation.",
+    "en": "{initiator} added {targets} to the chat."
+  },
+  "core.attachments.member_added_all_history": {
+    "fr": "{initiator} a ajouté {targets} à la conversation et a partagé tout l’historique de la conversation.",
+    "en": "{initiator} added {targets} to the chat and shared all chat history."
+  },
+  "core.attachments.member_added_history_days.one": {
+    "fr": "{initiator} a ajouté {targets} à la conversation et a partagé l’historique des conversations depuis le jour précédent.",
+    "en": "{initiator} added {targets} to the chat and shared chat history from the past day."
+  },
+  "core.attachments.member_added_history_days.other": {
+    "fr": "{initiator} a ajouté {targets} à la conversation et a partagé l’historique des conversations depuis les {n} derniers jours.",
+    "en": "{initiator} added {targets} to the chat and shared chat history from the past {n} days."
+  },
+  "core.attachments.member_joined_many": {
+    "fr": "{people} ont rejoint la conversation.",
+    "en": "{people} joined the conversation."
+  },
+  "core.attachments.member_joined_one": {
+    "fr": "{people} a rejoint la conversation.",
+    "en": "{people} joined the conversation."
+  },
+  "core.attachments.member_left": {
+    "fr": "{person} a quitté la conversation.",
+    "en": "{person} left the chat."
+  },
+  "core.attachments.member_removed": {
+    "fr": "{initiator} a supprimé {targets} de la conversation.",
+    "en": "{initiator} removed {targets} from the chat."
+  },
+  "core.attachments.member_removed_by_system_many": {
+    "fr": "{people} ont été supprimés de la conversation.",
+    "en": "{people} were removed from the chat."
+  },
+  "core.attachments.member_removed_by_system_one": {
+    "fr": "{people} a été supprimé de la conversation.",
+    "en": "{people} was removed from the chat."
+  },
+  "core.attachments.no_access_many": {
+    "fr": "{people} n’ont plus accès à la conversation.",
+    "en": "{people} no longer have access to the chat."
+  },
+  "core.attachments.no_access_one": {
+    "fr": "{people} n’a plus accès à la conversation.",
+    "en": "{people} no longer has access to the chat."
+  },
+  "core.attachments.participant": {
+    "fr": "Participant",
+    "en": "Participant"
   },
   "core.attachments.participants_were_added": {
     "fr": "Des participants ont été ajoutés.",
@@ -714,9 +790,14 @@
   "core.attachments.shared_file": {
     "fr": "Fichier partagé",
     "en": "Shared file"
-  },  "core.attachments.transcript_available": {
+  },
+  "core.attachments.transcript_available": {
     "fr": "Transcription disponible.",
     "en": "Transcript available."
+  },
+  "core.attachments.two_people": {
+    "fr": "{first} et {second}",
+    "en": "{first} and {second}"
   },
 
   "core.calendar.day_month": {
@@ -4514,6 +4595,10 @@
   "ui.message_row.edit_message": {
     "fr": "Modifier le message",
     "en": "Edit message"
+  },
+  "ui.message_row.edited": {
+    "fr": "Modifié",
+    "en": "Edited"
   },
   "ui.message_row.enlarge_image": {
     "fr": "Agrandir l’image",
