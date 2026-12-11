@@ -3,6 +3,7 @@
 use crate::icons::{Icon, icon};
 use crate::input::{InputEvent, TextInput};
 use crate::oxide::{MONO, Oxide, tr, trf};
+use crate::settings_controls::{self as controls, Choice};
 use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
 use gpui::{
@@ -11,7 +12,8 @@ use gpui::{
 };
 use std::time::Duration;
 use teams_core::{
-    Action, AvatarShape, GalleryJoin, GalleryTeamView, NewTeamVisibility, TeamsAdminAction,
+    Action, AvatarShape, GalleryJoin, GalleryTeamView, NewTeamView, NewTeamVisibility,
+    TeamLabelChoice, TeamsAdminAction,
 };
 
 #[derive(Default)]
@@ -89,18 +91,34 @@ fn created(this: &Oxide) -> u32 {
 fn creating(this: &Oxide) -> bool {
     this.teams_admin.as_ref().is_some_and(|a| a.creating)
 }
+/// The tenant's policy of the "Create a team" dialog, once the core has opened it.
+fn new_team_policy(this: &Oxide) -> Option<NewTeamView> {
+    this.teams_admin.as_ref()?.new_team.clone()
+}
+fn policy_loading(this: &Oxide) -> bool {
+    this.teams_admin
+        .as_ref()
+        .and_then(|a| a.new_team.as_ref())
+        .is_some_and(|p| p.loading)
+}
 
 pub fn open_new_team(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) {
-    let (name, description, subscriptions) = creation_fields(
+    let (name, description, mut subscriptions) = creation_fields(
         tr("ui.teams_admin.team_name"),
         window,
         cx,
         create_team,
-        |this, cx| {
-            this.ui.teams.admin.new_team = None;
-            cx.notify();
-        },
+        close_new_team,
     );
+    subscriptions.push(cx.subscribe(
+        &name,
+        |this: &mut Oxide, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Changed) {
+                let name = input.read(cx).text().to_owned();
+                this.send(admin(TeamsAdminAction::NewTeamName { name }));
+            }
+        },
+    ));
     this.ui.teams.admin.new_team = Some(NewTeam {
         name,
         description,
@@ -109,6 +127,7 @@ pub fn open_new_team(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxi
         _subscriptions: subscriptions,
     });
     this.send(admin(TeamsAdminAction::DismissError));
+    this.send(admin(TeamsAdminAction::OpenNewTeam));
     cx.notify();
 }
 
@@ -148,7 +167,7 @@ fn create_team(this: &mut Oxide, cx: &mut Context<Oxide>) {
         return;
     };
     let name = form.name.read(cx).text().to_owned();
-    if name.trim().is_empty() || creating(this) {
+    if name.trim().is_empty() || creating(this) || policy_loading(this) {
         return;
     }
     let action = TeamsAdminAction::CreateTeam {
@@ -255,10 +274,11 @@ fn admin_error(this: &Oxide) -> Option<AnyElement> {
     )
 }
 
-/// `CreateButtons`: Cancel, and Create once a name is typed.
+/// `CreateButtons`: Cancel, and Create once a name is typed and nothing is `waiting`.
 fn create_buttons(
     this: &Oxide,
     name: &Entity<TextInput>,
+    waiting: bool,
     cx: &mut Context<Oxide>,
     create: fn(&mut Oxide, &mut Context<Oxide>),
     cancel: fn(&mut Oxide, &mut Context<Oxide>),
@@ -291,7 +311,7 @@ fn create_buttons(
                     ButtonKind::Primary,
                     &theme,
                 ),
-                empty || creating,
+                empty || creating || waiting,
             )
             .on_click(cx.listener(move |this, _, _, cx| create(this, cx))),
         )
@@ -320,6 +340,8 @@ fn close_with(
 
 fn close_new_team(this: &mut Oxide, cx: &mut Context<Oxide>) {
     this.ui.teams.admin.new_team = None;
+    this.ui.settings.inline_open = None;
+    this.send(admin(TeamsAdminAction::CloseNewTeam));
     cx.notify();
 }
 fn close_new_channel(this: &mut Oxide, cx: &mut Context<Oxide>) {
@@ -330,29 +352,42 @@ fn close_new_channel(this: &mut Oxide, cx: &mut Context<Oxide>) {
 /// `NewTeamSheet`.
 fn new_team(this: &mut Oxide, cx: &mut Context<Oxide>) -> AnyElement {
     let theme = this.theme;
-    let Some(form) = &this.ui.teams.admin.new_team else {
+    let policy = new_team_policy(this).unwrap_or_default();
+    let Some(form) = &mut this.ui.teams.admin.new_team else {
         return div().into_any_element();
     };
+    // A label may forbid the privacy chosen: switch to the other one, as the web client does.
+    if policy.public_only && form.visibility == NewTeamVisibility::Private {
+        form.visibility = NewTeamVisibility::Public;
+    }
+    if policy.private_only && form.visibility != NewTeamVisibility::Private {
+        form.visibility = NewTeamVisibility::Private;
+    }
     let (name, description, visibility) =
         (form.name.clone(), form.description.clone(), form.visibility);
     let choices = [
-        (NewTeamVisibility::Private, "ui.teams_admin.private"),
-        (NewTeamVisibility::Public, "ui.teams_admin.public"),
-        (NewTeamVisibility::OrgWide, "ui.teams_admin.org_wide"),
+        (NewTeamVisibility::Private, "ui.teams_admin.private", !policy.public_only),
+        (NewTeamVisibility::Public, "ui.teams_admin.public", !policy.private_only),
+        (NewTeamVisibility::OrgWide, "ui.teams_admin.org_wide", !policy.private_only),
     ];
     let radios = div()
         .flex()
         .flex_col()
         .gap_2()
-        .children(choices.into_iter().map(|(value, key)| {
-            widgets::radio(
-                SharedString::from(format!("new-team-{key}")),
-                visibility == value,
-                tr(key),
-                &theme,
+        .children(choices.into_iter().map(|(value, key, allowed)| {
+            widgets::disabled(
+                widgets::radio(
+                    SharedString::from(format!("new-team-{key}")),
+                    visibility == value,
+                    tr(key),
+                    &theme,
+                ),
+                !allowed,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(form) = &mut this.ui.teams.admin.new_team {
+                if let Some(form) = &mut this.ui.teams.admin.new_team
+                    && allowed
+                {
                     form.visibility = value;
                     cx.notify();
                 }
@@ -363,18 +398,54 @@ fn new_team(this: &mut Oxide, cx: &mut Context<Oxide>) -> AnyElement {
         NewTeamVisibility::Public => tr("ui.teams_admin.public_explanation"),
         NewTeamVisibility::OrgWide => tr("ui.teams_admin.org_wide_explanation"),
     };
+    let preview = policy.preview.clone().map(|preview| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(widgets::muted(tr("ui.teams_admin.naming_policy"), 12., &theme))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(preview),
+            )
+    });
+    let name_error = policy.name_error.clone().map(|error| {
+        div()
+            .text_size(px(12.))
+            .text_color(theme.error_text)
+            .child(error)
+    });
+    let labels = (!policy.labels.is_empty()).then(|| label_pickers(this, &policy, cx));
     let content = sheet()
         .child(dialog_title(tr("ui.teams_admin.create_team")))
         .child(widgets::text_field(&name, &theme, cx))
+        .children(preview)
+        .children(name_error)
         .child(widgets::text_field(&description, &theme, cx).min_h(px(72.)))
+        .children(labels)
         .child(widgets::form_row(
             tr("ui.teams_admin.privacy"),
             radios,
             &theme,
         ))
         .child(widgets::muted(explanation, 12., &theme))
+        .when(policy.public_only, |d| {
+            d.child(widgets::muted(tr("ui.teams_admin.public_only"), 12., &theme))
+        })
+        .when(policy.private_only, |d| {
+            d.child(widgets::muted(tr("ui.teams_admin.private_only"), 12., &theme))
+        })
         .children(admin_error(this))
-        .child(create_buttons(this, &name, cx, create_team, close_new_team));
+        .child(create_buttons(
+            this,
+            &name,
+            policy.loading,
+            cx,
+            create_team,
+            close_new_team,
+        ));
     widgets::modal(
         "new-team",
         px(440.),
@@ -382,6 +453,51 @@ fn new_team(this: &mut Oxide, cx: &mut Context<Oxide>) -> AnyElement {
         &theme,
         close_with(cx, close_new_team),
     )
+}
+
+/// `TeamLabelPickers`: the tenant's sensitivity label and sublabel, or its classification.
+fn label_pickers(this: &mut Oxide, policy: &NewTeamView, cx: &mut Context<Oxide>) -> gpui::Div {
+    let theme = this.theme;
+    let choices =
+        |list: &[TeamLabelChoice], selected: &str, action: fn(String) -> TeamsAdminAction| {
+            list.iter()
+                .map(|choice| {
+                    let id = choice.id.clone();
+                    Choice::new(choice.name.clone(), choice.id == selected, move |this, _, _| {
+                        this.send(admin(action(id.clone())));
+                    })
+                })
+                .collect()
+        };
+    let labels = choices(&policy.labels, &policy.label, |id| {
+        TeamsAdminAction::NewTeamLabel { id }
+    });
+    let title = if policy.classification {
+        tr("ui.teams_admin.classification")
+    } else {
+        tr("ui.teams_admin.sensitivity_label")
+    };
+    let detail = policy
+        .labels
+        .iter()
+        .find(|l| l.id == policy.label)
+        .map(|l| l.detail.clone())
+        .filter(|d| !d.is_empty());
+    let picker = controls::dropdown(this, "new-team-label", 400., false, true, labels, cx);
+    let mut out = div()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(widgets::form_row(title, picker, &theme))
+        .children(detail.map(|d| widgets::muted(d, 12., &theme)));
+    if !policy.sub_labels.is_empty() {
+        let subs = choices(&policy.sub_labels, &policy.sub_label, |id| {
+            TeamsAdminAction::NewTeamSubLabel { id }
+        });
+        let picker = controls::dropdown(this, "new-team-sub-label", 400., false, true, subs, cx);
+        out = out.child(widgets::form_row(tr("ui.teams_admin.sub_label"), picker, &theme));
+    }
+    out
 }
 
 /// `NewChannelSheet`.
@@ -452,6 +568,7 @@ fn new_channel(this: &mut Oxide, cx: &mut Context<Oxide>) -> AnyElement {
         .child(create_buttons(
             this,
             &name,
+            false,
             cx,
             create_channel,
             close_new_channel,

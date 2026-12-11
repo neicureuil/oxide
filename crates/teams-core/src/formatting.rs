@@ -34,12 +34,40 @@ pub struct ComposerFormat {
     /// A pasted image, by its draft attachment id: the format covers the one U+FFFC character standing for it.
     pub image: Option<String>,
 }
+impl ComposerFormat {
+    /// Plain text: no style, aligned left (`ComposerText.empty`).
+    pub fn plain() -> Self {
+        Self {
+            alignment: "left".into(),
+            ..Default::default()
+        }
+    }
+}
 /// The character a pasted image takes in the draft, as in AppKit text.
 pub(crate) const IMAGE_PLACEHOLDER: char = '\u{FFFC}';
 fn is_hex_color(value: &str) -> bool {
     value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 impl App {
+    /// [`App::replace_draft`], the inserted text taking `style` when the draft took it.
+    pub(super) fn replace_draft_styled(
+        &mut self,
+        start: u32,
+        length: u32,
+        text: String,
+        mention: Option<String>,
+        emoji: Option<String>,
+        style: Option<ComposerFormat>,
+    ) {
+        let revision = self.conv.draft_rev();
+        let inserted = text.encode_utf16().count() as u32;
+        self.replace_draft(start, length, text, mention, emoji);
+        if self.conv.draft_rev() != revision
+            && let Some(style) = style
+        {
+            self.format_inserted(start, inserted, style);
+        }
+    }
     pub(super) fn format_inserted(&mut self, start: u32, length: u32, mut style: ComposerFormat) {
         let end = start + length;
         let mut formats = Vec::new();

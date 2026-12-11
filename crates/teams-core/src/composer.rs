@@ -1,4 +1,5 @@
 //! Composer tokens retain their Teams identity while the plain-text draft is edited.
+use super::formatting::{ComposerBlock, ComposerFormat};
 use super::*;
 
 #[derive(Debug, Clone)]
@@ -29,6 +30,8 @@ pub(super) struct ComposerState {
     pub formats: HashMap<String, Vec<super::formatting::ComposerFormat>>,
     /// What the message being edited sends back as posted.
     pub edited: Option<super::rich_edit::Posted>,
+    /// The message each draft answers, whose quote line goes out as a Reply quote.
+    pub quotes: HashMap<String, String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct MentionRange {
@@ -217,6 +220,69 @@ impl App {
             .collect();
         tokens.sort_by_key(|t| t.start);
         tokens
+    }
+    /// Mentions, link previews and inline images of the draft, as a sent or edited message carries them.
+    pub(super) fn fill_from_draft(&self, message: &mut OutgoingMessage) {
+        message.properties.mentions = self.composer_mentions();
+        if let Some(links) = self.draft_links() {
+            message.properties.links = links;
+        }
+        message.amsreferences = self.draft_ams_references();
+    }
+    /// Opens the draft with the quote line of message `id`, then a plain line break the caret ends after, where the answer is typed.
+    pub(super) fn reply_to(&mut self, id: String) {
+        let Some(line) = self.conv.find_message(&id).map(|m| self.quote_line(m)) else {
+            return;
+        };
+        let plain = ComposerFormat::plain();
+        let quote = ComposerFormat {
+            block: ComposerBlock::Quote,
+            ..plain.clone()
+        };
+        let end = line.encode_utf16().count() as u32;
+        self.replace_draft_styled(0, 0, line, None, None, Some(quote));
+        self.replace_draft_styled(end, 0, "\n".into(), None, None, Some(plain));
+        let key = self.draft_key();
+        self.composer.quotes.insert(key, id);
+    }
+    /// Swaps the quote line opening `html` for the Reply quote of the message it answers, as the web client sends it; its `qtdMsgs`.
+    pub(super) fn reply_quote(&mut self, html: &mut String) -> Option<String> {
+        const OPEN: &str = "<blockquote";
+        const CLOSE: &str = "</blockquote>";
+        let key = self.draft_key();
+        let id = self.composer.quotes.get(&key)?;
+        let Some(end) = html.strip_prefix(OPEN).and_then(|rest| rest.find(CLOSE)) else {
+            // The quote line was deleted: the draft no longer answers that message.
+            self.composer.quotes.remove(&key);
+            return None;
+        };
+        let end = OPEN.len() + end + CLOSE.len();
+        let quoted = self.conv.find_message(id)?;
+        let sender = quoted.sender_mri();
+        let name = match quoted.imdisplayname.as_deref().filter(|n| !n.is_empty()) {
+            Some(name) => name.to_owned(),
+            None if sender.eq_ignore_ascii_case(&self.me) => self.display_name.to_string(),
+            None => self.known_name(sender).unwrap_or_default(),
+        };
+        let time = view::arrival_ms(quoted).unwrap_or_default();
+        let words = html::to_text(&quoted.content).split_whitespace().collect::<Vec<_>>().join(" ");
+        // The web client's 300 characters, the last one an ellipsis.
+        let preview = if words.chars().count() > 300 {
+            words.chars().take(299).chain(['…']).collect()
+        } else {
+            words
+        };
+        html.replace_range(
+            ..end,
+            &format!(
+                r#"<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="{}"><strong itemprop="mri" itemid="{}">{}</strong><span itemprop="time" itemid="{time}"></span><p itemprop="preview">{}</p></blockquote>"#,
+                escape_attr(&quoted.id),
+                escape_attr(sender),
+                escape(&name),
+                escape(&preview),
+            ),
+        );
+        Some(serde_json::json!([{"messageId": quoted.id, "sender": sender, "time": time.to_string()}]).to_string())
     }
     pub(super) fn composer_mentions(&self) -> String {
         let mentions: Vec<_> = self

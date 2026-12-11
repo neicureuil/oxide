@@ -401,6 +401,10 @@ impl NotificationsState {
     pub(crate) fn push_live(&self) -> bool {
         self.push.live()
     }
+    /// Hurries the chat push channel after a network change or a wake-up.
+    pub(crate) fn wake_push(&self) {
+        self.push.wake();
+    }
     pub(crate) fn muted_in_call(&self) -> bool {
         self.muted_in_call
     }
@@ -420,6 +424,19 @@ fn reply_chain(message: &Message) -> Option<String> {
     let link = message.conversation_link.as_deref()?;
     let (_, rest) = link.rsplit('/').next()?.split_once(";messageid=")?;
     Some(rest.to_owned()).filter(|s| !s.is_empty())
+}
+/// `streamType` of a bot or Copilot answer being written: `Informative`, `Streaming` or `Final`.
+fn stream_type(message: &Message) -> Option<&str> {
+    message
+        .extra
+        .get("streamingMetadata")
+        .or_else(|| message.properties.get("streamingMetadata"))
+        .and_then(|m| m.get("streamType"))
+        .and_then(Value::as_str)
+}
+/// A partial answer: its banner waits for the final text.
+fn streaming(message: &Message) -> bool {
+    stream_type(message).is_some_and(|t| t != "Final")
 }
 fn epoch_ms(time: Option<&str>) -> Option<i64> {
     DateTime::parse_from_rfc3339(time?)
@@ -670,6 +687,9 @@ impl App {
 
     /// `GET v1/users/ME/properties`, from the workspace load or a push.
     pub(crate) fn preferences_loaded(&mut self, properties: &Value) {
+        if let Some(horizon) = properties.get("appConsumptionHorizon") {
+            self.activity.bookmark.set_app_horizon(horizon);
+        }
         let n = &mut *self.notifications;
         n.loaded = true;
         // A pending write must not be replaced by the value it is about to overwrite.
@@ -885,29 +905,35 @@ impl App {
     }
 
     fn messaging_event(&mut self, event: RealtimeEvent) -> Task<Msg> {
-        let mut catch_up = false;
+        let mut follow_up = Task::none();
         let change = match Incoming::from(event) {
             Incoming::Change(change) => change,
+            Incoming::Request(request) if request.path.starts_with(teams_realtime::PRESENCE_PATH) => {
+                return self.presence_pushed(&request.body);
+            }
             Incoming::Request(request) => return self.pushed_message(&request),
             // Pushes were dropped: reload what they would have changed.
-            Incoming::MessageLoss => return self.catch_up(),
+            Incoming::MessageLoss => return Task::batch([self.catch_up(), self.renew_presence_subscriptions()]),
             Incoming::Diagnostic(_) => return Task::none(),
         };
+        if change.drops_socket() {
+            self.presence_disconnected();
+        }
         self.notifications.status = match self.notifications.push.apply(&PUSH_TEXTS, change) {
             Transition::Registered { status, resumed } => {
                 // Pushes sent while the channel was down are lost: catch up once, then ticks stop polling.
-                catch_up = resumed;
+                if resumed {
+                    follow_up = self.catch_up();
+                }
                 status
             }
-            Transition::Connected { status, .. }
-            | Transition::Down(status)
-            | Transition::Stopped(status) => status,
+            Transition::Connected { surl, status } => {
+                follow_up = self.presence_connected(&surl);
+                status
+            }
+            Transition::Down(status) | Transition::Stopped(status) => status,
         };
-        if catch_up {
-            self.catch_up()
-        } else {
-            Task::none()
-        }
+        follow_up
     }
 
     /// One `EventMessage` POSTed to `/messaging` (or a long-poll style batch).
@@ -946,12 +972,26 @@ impl App {
                 None => Task::none(),
             },
             ResourceType::MessageUpdate => {
-                let conv = message.and_then(|m| m.conversation_id().map(str::to_owned));
-                if conv.is_some_and(|c| self.selected.as_ref().is_some_and(|s| s.id() == c)) {
+                let Some(message) = message else {
+                    return Task::none();
+                };
+                let Some(conv) = message.conversation_id() else {
+                    return Task::none();
+                };
+                let refresh = if self.selected.as_ref().is_some_and(|s| s.id() == conv) {
                     self.load_feed(false)
                 } else {
                     Task::none()
-                }
+                };
+                // A streamed answer is announced once, when its final text replaces the partial one.
+                let notify = if stream_type(&message) == Some("Final") {
+                    self.message_candidate(conv, &message)
+                        .map(|c| self.consider(c))
+                        .unwrap_or_else(Task::none)
+                } else {
+                    Task::none()
+                };
+                Task::batch([refresh, notify])
             }
             ResourceType::CustomUserProperties => self.reload_preferences(),
             ResourceType::ConversationUpdate | ResourceType::ThreadUpdate => {
@@ -1070,43 +1110,31 @@ impl App {
         }
     }
 
+    /// A chat message pushed directly; channel messages only notify through the activity feed, as on the web.
     fn message_candidate(&self, conv: &str, message: &Message) -> Option<Candidate> {
         let kind_text = message.messagetype.as_str();
         if kind_text == "Event/Call" {
             return self.meeting_started_candidate(conv, message);
         }
-        if !(kind_text == "Text" || kind_text.starts_with("RichText")) {
+        // Urgent messages notify through their `priority` activity, which repeats them.
+        if !(kind_text == "Text" || kind_text.starts_with("RichText"))
+            || is_channel_id(conv)
+            || streaming(message)
+            || conversation::Importance::of(message) == conversation::Importance::Urgent
+        {
             return None;
         }
         let me = self.me.as_str();
-        let channel = is_channel_id(conv);
         let reply_chain_id = reply_chain(message).filter(|rc| *rc != message.id);
-        let mut kind = if channel {
-            match &reply_chain_id {
-                None => Kind::ChannelPost,
-                Some(root) if self.follows_thread(conv, root) => Kind::FollowedThreadReply,
-                Some(_) => Kind::ChannelReply,
-            }
-        } else {
-            Kind::Chat
-        };
+        let mut kind = Kind::Chat;
         for mention in mentions(message) {
             let mri = activity::field(&mention, "mri");
-            let kind_of = activity::field(&mention, "mentionType");
-            let mention_kind = if !me.is_empty() && mri.eq_ignore_ascii_case(me) {
-                Some(Kind::PersonalMention)
-            } else {
-                match kind_of.as_str() {
-                    "everyone" if !channel => Some(Kind::EveryoneMention),
-                    "team" | "channel" if channel => Some(Kind::TeamMention),
-                    "tag" => Some(Kind::TagMention),
-                    _ => None,
-                }
-            };
-            if let Some(found) = mention_kind
+            if !me.is_empty() && mri.eq_ignore_ascii_case(me) {
+                kind = Kind::PersonalMention;
+            } else if activity::field(&mention, "mentionType") == "everyone"
                 && kind != Kind::PersonalMention
             {
-                kind = found;
+                kind = Kind::EveryoneMention;
             }
         }
         let sender = message
@@ -1120,17 +1148,10 @@ impl App {
             })
             .unwrap_or_else(|| t("core.notifications.someone").into());
         let text = html::to_text(&message.content);
-        let (title, subtitle) = if channel {
-            let place = self
-                .channel_place(conv)
-                .unwrap_or_else(|| t("core.notifications.channel").into());
-            (sender, Some(place))
-        } else {
-            let chat = self.chats.iter().find(|c| c.id == conv);
-            match chat {
-                Some(c) if c.is_group() || c.title().is_some() => (chat_title(c, me), Some(sender)),
-                _ => (sender, None),
-            }
+        let chat = self.chats.iter().find(|c| c.id == conv);
+        let (title, subtitle) = match chat {
+            Some(c) if c.is_group() || c.title().is_some() => (chat_title(c, me), Some(sender)),
+            _ => (sender, None),
         };
         Some(Candidate {
             kind,
@@ -1148,9 +1169,10 @@ impl App {
                     .or(message.composetime.as_deref()),
             )
             .unwrap_or_else(|| Utc::now().timestamp_millis()),
-            urgent: conversation::Importance::of(message) == conversation::Importance::Urgent,
+            urgent: false,
             deleted: message.is_deleted(),
-            display_banner: display_banner(&message.properties),
+            // Chat toasts follow the preferences: the web reads `displayBanner` only for channel activities.
+            display_banner: None,
             from_activity: false,
         })
     }
@@ -1183,11 +1205,17 @@ impl App {
         })
     }
 
-    /// An item of `48:notifications`: mentions in channels, replies, reactions…
+    /// An item of `48:notifications`: every channel banner, and mentions, replies, reactions and urgent messages of chats.
     fn activity_candidate(&self, message: &Message) -> Option<Candidate> {
         let data = activity::metadata(message);
+        if activity::disabled(&data) {
+            return None;
+        }
         let kind_text = activity::field(&data, "activityType");
         let subtype = activity::field(&data, "activitySubtype");
+        let source = activity::field(&data, "sourceThreadId");
+        let source_message = activity::field(&data, "sourceMessageId");
+        let reply_chain = activity::field(&data, "sourceReplyChainId");
         let kind = match (kind_text.as_str(), subtype.as_str()) {
             ("mentionInChat", "everyone") => Kind::EveryoneMention,
             ("mentionInChat" | "mention" | "mentions", "person" | "mention" | "") => {
@@ -1195,20 +1223,23 @@ impl App {
             }
             ("mention", "team" | "channel") => Kind::TeamMention,
             ("mention", "tag") => Kind::TagMention,
-            ("reply" | "replyToReply" | "replyInChat", _) => Kind::Reply,
+            ("reply" | "replyToReply", _) => Kind::Reply,
             ("like" | "likeInChat" | "reaction" | "reactionInChat", _) => Kind::Reaction,
-            // Chat messages come straight from the conversation; calls have their own window.
-            ("chat" | "call" | "missedCall" | "voicemail" | "callOrMeetup", _) => return None,
-            ("", _) => return None,
-            _ => Kind::Other,
+            ("follow", "channelNewMessage") => Kind::ChannelPost,
+            ("follow", "channelReplyMessage") if self.follows_thread(&source, &reply_chain) => {
+                Kind::FollowedThreadReply
+            }
+            ("follow", "channelReplyMessage") => Kind::ChannelReply,
+            // Graph apps (meeting invitations…): on unless their own `userGraphSettings`, not read here, turn them off.
+            ("priority" | "msGraph", _) => Kind::Other(None),
+            (kind, sub) => Kind::Other(Some(activity::toast_setting(kind, sub)?)),
         };
-        let source = activity::field(&data, "sourceThreadId");
+        let channel = is_channel_id(&source);
         let actor = activity::field(&data, "sourceUserImDisplayName");
         let preview = activity::field(&data, "messagePreview");
         let label = activity::label(&kind_text);
         let topic = activity::field(&data, "sourceThreadTopic");
-        let source_message = activity::field(&data, "sourceMessageId");
-        let reply_chain = activity::field(&data, "sourceReplyChainId");
+        let place = self.channel_place(&source);
         Some(Candidate {
             kind,
             message_id: if kind == Kind::Reaction || source_message.is_empty() {
@@ -1226,7 +1257,7 @@ impl App {
             } else {
                 actor
             },
-            subtitle: Some(topic).filter(|t| !t.is_empty()),
+            subtitle: place.or(Some(topic).filter(|t| !t.is_empty())),
             body: if preview.is_empty() {
                 label.to_owned()
             } else {
@@ -1241,8 +1272,14 @@ impl App {
                 .unwrap_or_else(|| Utc::now().timestamp_millis()),
             urgent: kind_text == "priority",
             deleted: false,
-            display_banner: display_banner(&message.properties)
-                .or_else(|| data.as_object().and_then(display_banner)),
+            // Only channel toasts read the server's hint, from `activity.activityContext`.
+            display_banner: if channel {
+                activity::activity_context(&data)
+                    .as_object()
+                    .and_then(display_banner)
+            } else {
+                None
+            },
             from_activity: true,
         })
     }
@@ -1329,9 +1366,11 @@ impl App {
                 _ => true,
             }
         });
+        // Channel toasts have no muted-conversation filter on the web.
+        let channel = is_channel_id(conv);
         ConversationRules {
-            muted,
-            desktop: if is_channel_id(conv) { None } else { desktop },
+            muted: muted && !channel,
+            desktop: if channel { None } else { desktop },
             channel_banner,
         }
     }
@@ -1358,30 +1397,32 @@ impl App {
             .meeting_chat_muted(rsvp, participated)
     }
 
-    /// Records the message and returns whether it was already seen.
-    fn seen(&mut self, conv: &str, message: &str) -> bool {
+    fn seen(&self, conv: &str, key: &str) -> bool {
+        self.notifications
+            .seen
+            .iter()
+            .any(|(c, keys)| c == conv && keys.iter().any(|k| k == key))
+    }
+    /// Remembers a banner that reached the duplicate check, the most recent conversation last.
+    fn remember(&mut self, conv: &str, key: String) {
         let seen = &mut self.notifications.seen;
-        if let Some(index) = seen.iter().position(|(c, _)| c == conv) {
-            let mut entry = seen.remove(index).expect("index is valid");
-            let duplicate = entry.1.iter().any(|m| m == message);
-            if !duplicate {
-                entry.1.push_back(message.to_owned());
-                if entry.1.len() > SEEN_PER_CHAT {
-                    entry.1.pop_front();
-                }
-            }
-            seen.push_back(entry);
-            return duplicate;
+        let mut entry = match seen.iter().position(|(c, _)| c == conv) {
+            Some(index) => seen.remove(index).expect("index is valid"),
+            None => (conv.to_owned(), VecDeque::new()),
+        };
+        entry.1.push_back(key);
+        if entry.1.len() > SEEN_PER_CHAT {
+            entry.1.pop_front();
         }
-        seen.push_back((conv.to_owned(), VecDeque::from([message.to_owned()])));
+        seen.push_back(entry);
         if seen.len() > SEEN_CHATS {
             seen.pop_front();
         }
-        false
     }
 
     fn deliver(&mut self, candidate: Candidate) -> Task<Msg> {
-        let duplicate = self.seen(&candidate.conversation_id, &candidate.message_id);
+        let key = candidate.dedup_key();
+        let duplicate = self.seen(&candidate.conversation_id, &key);
         let visible = self.notifications.active
             && matches!(*self.nav, Nav::Chat | Nav::Teams)
             && self
@@ -1402,7 +1443,16 @@ impl App {
             muted_in_call: self.notifications.muted_in_call,
             duplicate,
         };
-        if rules::decide(&candidate, &context).is_err() {
+        let decision = rules::decide(&candidate, &context);
+        // Only what passed the earlier filters is remembered: a message dropped as too old or muted can still come back.
+        let reached = decision
+            .as_ref()
+            .err()
+            .is_none_or(|r| !r.before_duplicate_check());
+        if reached && !duplicate && candidate.deduplicated() {
+            self.remember(&candidate.conversation_id, key);
+        }
+        if decision.is_err() {
             return Task::none();
         }
         let prefs = &self.notifications.prefs;
@@ -1422,7 +1472,9 @@ impl App {
             body,
             sound: rules::sound(prefs, candidate.urgent, in_call),
             urgent: candidate.urgent,
-            can_reply: !candidate.conversation_id.starts_with("48:"),
+            // A reply to a channel post banner would be a new post: the web has no quick reply there.
+            can_reply: !candidate.conversation_id.starts_with("48:")
+                && !is_channel_id(&candidate.conversation_id),
         })
     }
 
@@ -2603,28 +2655,261 @@ mod tests {
     }
 
     #[test]
-    fn channel_replies_follow_threads_and_report_their_chain() {
+    fn followed_channel_replies_follow_threads_and_report_their_chain() {
         let mut app = App::empty();
         *app.me = "8:orgid:me".into();
-        let message: Message = serde_json::from_value(json!({
-            "id": "12", "messagetype": "RichText/Html", "content": "<p>re</p>",
-            "from": "https://x/contacts/8:orgid:bob",
-            "conversationLink": "https://x/conversations/19:c@thread.tacv2;messageid=10",
+        let item: Message = serde_json::from_value(json!({
+            "id": "90", "originalarrivaltime": Utc::now().to_rfc3339(),
+            "properties": {"activity": {
+                "activityType": "follow", "activitySubtype": "channelReplyMessage",
+                "sourceThreadId": "19:c@thread.tacv2", "sourceMessageId": 12,
+                "sourceReplyChainId": 10, "sourceUserId": "8:orgid:bob",
+            }}
         }))
         .unwrap();
-        let reply = app
-            .message_candidate("19:c@thread.tacv2", &message)
-            .unwrap();
+        let reply = app.activity_candidate(&item).unwrap();
         assert_eq!(reply.kind, Kind::ChannelReply);
         assert_eq!(reply.reply_chain_id.as_deref(), Some("10"));
         app.notifications.follows.insert(
             follow_key("19:c@thread.tacv2", "10"),
             FollowState::ExplicitFollow,
         );
-        let reply = app
-            .message_candidate("19:c@thread.tacv2", &message)
+        assert_eq!(
+            app.activity_candidate(&item).unwrap().kind,
+            Kind::FollowedThreadReply
+        );
+    }
+
+    /// A `48:notifications` item pushed through the messaging channel.
+    fn pushed_activity(id: &str, activity: Value) -> teams_chat::Event {
+        serde_json::from_value(json!({
+            "resourceType": "NewMessage",
+            "resourceLink": format!("https://mock/v1/users/ME/conversations/48:notifications/messages/{id}"),
+            "resource": {
+                "id": id,
+                "messagetype": "Text",
+                "content": "",
+                "originalarrivaltime": Utc::now().to_rfc3339(),
+                "conversationLink": "https://mock/v1/users/ME/conversations/48:notifications",
+                "properties": {"activity": activity},
+            }
+        }))
+        .unwrap()
+    }
+    fn channel_activity(kind: &str, subtype: &str, message: &str, context: Value) -> Value {
+        json!({
+            "activityType": kind, "activitySubtype": subtype,
+            "sourceThreadId": "19:design@thread.tacv2", "sourceMessageId": message,
+            "sourceReplyChainId": "7000", "sourceUserId": "8:orgid:bob",
+            "sourceUserImDisplayName": "Bob", "messagePreview": "texte",
+            "activityTimestamp": Utc::now().to_rfc3339(), "activityContext": context,
+        })
+    }
+    async fn activity_banners(app: &mut App, id: &str, activity: Value) -> Vec<Effect> {
+        let task = app.chat_event(pushed_activity(id, activity));
+        drive(app, task)
+            .await
+            .into_iter()
+            .filter(|e| matches!(e, Effect::Notify { .. }))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn channel_banners_come_from_the_activity_feed_without_losing_replies_mentions_or_followed_channels()
+     {
+        let mut app = demo().await;
+        let channel = "19:design@thread.tacv2";
+        assert!(app.selected.as_ref().is_none_or(|s| s.id() != channel));
+        // The post itself, pushed on the channel: never a banner on the web, and not remembered as seen.
+        let mention = json!([{"mri": mock::ME, "mentionType": "person", "itemid": "0"}]);
+        let task = app.chat_event(pushed(channel, "7001", "Regarde", mention));
+        assert!(banners(&drive(&mut app, task).await).is_empty());
+        let task = app.chat_event(pushed(channel, "7002", "Annonce", json!([])));
+        assert!(banners(&drive(&mut app, task).await).is_empty());
+
+        // Its activities, even for the very message pushed above.
+        let mention = activity_banners(
+            &mut app,
+            "a1",
+            channel_activity("mention", "person", "7001", Value::Null),
+        )
+        .await;
+        assert_eq!(mention.len(), 1, "a mention");
+        let Effect::Notify {
+            conversation_id,
+            can_reply,
+            subtitle,
+            ..
+        } = &mention[0]
+        else {
+            unreachable!()
+        };
+        assert_eq!(conversation_id, channel);
+        assert!(!can_reply, "a quick reply would start a new post");
+        assert_eq!(subtitle.as_deref(), Some("Produit & Design › Design"));
+        let reply = activity_banners(
+            &mut app,
+            "a2",
+            channel_activity("reply", "", "7003", Value::Null),
+        )
+        .await;
+        assert_eq!(reply.len(), 1, "a reply to my post");
+        let tag = activity_banners(
+            &mut app,
+            "a3",
+            channel_activity("mention", "tag", "7004", Value::Null),
+        )
+        .await;
+        assert_eq!(
+            tag.len(),
+            1,
+            "a tag I am in: the server only sends it to its members"
+        );
+
+        // A followed channel: the server's hint decides, else its NSS setting.
+        let hint = |value: &str| json!({"displayBanner": value});
+        let off = activity_banners(
+            &mut app,
+            "a4",
+            channel_activity("follow", "channelNewMessage", "7005", hint("false")),
+        )
+        .await;
+        assert!(off.is_empty());
+        let on = activity_banners(
+            &mut app,
+            "a5",
+            channel_activity(
+                "follow",
+                "channelNewMessage",
+                "7006",
+                json!(hint("true").to_string()),
+            ),
+        )
+        .await;
+        assert_eq!(on.len(), 1, "the hint may be a JSON string");
+        let followed = activity_banners(
+            &mut app,
+            "a6",
+            channel_activity("follow", "channelNewMessage", "7007", Value::Null),
+        )
+        .await;
+        assert_eq!(
+            followed.len(),
+            1,
+            "without a hint, the demo channel is followed with banners"
+        );
+
+        // Channel toasts have no muted-conversation filter, and the same item twice is shown once.
+        app.notifications.conversations.insert(
+            channel.into(),
+            ConversationSettings {
+                alerts: Some(false),
+                ..Default::default()
+            },
+        );
+        let muted = activity_banners(
+            &mut app,
+            "a8",
+            channel_activity("follow", "channelNewMessage", "7009", hint("true")),
+        )
+        .await;
+        assert_eq!(muted.len(), 1);
+        let again = activity_banners(
+            &mut app,
+            "a8",
+            channel_activity("follow", "channelNewMessage", "7009", hint("true")),
+        )
+        .await;
+        assert!(again.is_empty());
+        // Activities the web never toasts, or keeps off by default.
+        let added = activity_banners(
+            &mut app,
+            "a9",
+            channel_activity("teamMembershipChange", "addedToTeam", "", Value::Null),
+        )
+        .await;
+        assert!(added.is_empty());
+        let disabled = activity_banners(
+            &mut app,
+            "a10",
+            channel_activity("msGraph", "pageNewsLink", "7010", Value::Null),
+        )
+        .await;
+        assert!(disabled.is_empty());
+    }
+
+    #[test]
+    fn the_bell_skips_reactions_in_muted_chats() {
+        let mut app = App::empty();
+        let reaction = |id: &str, conv: &str| -> Message {
+            serde_json::from_value(
+                json!({"id": id, "originalarrivaltime": "2026-10-15T08:00:00Z",
+                "properties": {"isread": "false", "activity": {"activityType": "reactionInChat",
+                    "activitySubtype": "like", "sourceThreadId": conv}}}),
+            )
+            .unwrap()
+        };
+        app.activity.messages = vec![
+            reaction("a", "19:quiet@thread.v2"),
+            reaction("b", "19:open@thread.v2"),
+        ];
+        app.notifications.conversations.insert(
+            "19:quiet@thread.v2".into(),
+            ConversationSettings {
+                alerts: Some(false),
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.activity_unread_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn urgent_and_streamed_chat_messages_notify_once_complete() {
+        let mut app = demo().await;
+        let other = app
+            .chats
+            .iter()
+            .map(|c| c.id.clone())
+            .find(|id| app.selected.as_ref().is_none_or(|s| s.id() != id))
             .unwrap();
-        assert_eq!(reply.kind, Kind::FollowedThreadReply);
+        let mut urgent = pushed(&other, "8001", "Vite", json!([]));
+        urgent.resource["properties"]["importance"] = json!("urgent");
+        let task = app.chat_event(urgent);
+        assert!(
+            banners(&drive(&mut app, task).await).is_empty(),
+            "left to its activity"
+        );
+        let priority = || {
+            json!({"activityType": "priority", "activitySubtype": "", "sourceThreadId": other,
+                   "sourceMessageId": "8001", "sourceUserId": "8:orgid:bob",
+                   "sourceUserImDisplayName": "Bob", "messagePreview": "Vite",
+                   "activityTimestamp": Utc::now().to_rfc3339()})
+        };
+        for id in ["u1", "u2"] {
+            let shown = activity_banners(&mut app, id, priority()).await;
+            assert_eq!(
+                shown.len(),
+                1,
+                "each reminder of an urgent message is shown"
+            );
+            assert!(matches!(shown[0], Effect::Notify { urgent: true, .. }));
+        }
+
+        let mut partial = pushed(&other, "8002", "Je réfl", json!([]));
+        partial.resource["streamingMetadata"] = json!({"streamType": "Streaming"});
+        let task = app.chat_event(partial);
+        assert!(
+            banners(&drive(&mut app, task).await).is_empty(),
+            "a partial answer"
+        );
+        let mut done = pushed(&other, "8002", "Je réfléchis encore", json!([]));
+        done.resource_type = ResourceType::MessageUpdate;
+        done.resource["streamingMetadata"] = json!({"streamType": "Final"});
+        let task = app.chat_event(done);
+        assert_eq!(
+            banners(&drive(&mut app, task).await),
+            vec![(other.clone(), "Je réfléchis encore".into())]
+        );
     }
 
     // ---- Refresh modes ------------------------------------------------------
@@ -2692,6 +2977,8 @@ mod tests {
         // Presence has no push channel here and keeps its own slow poll.
         app.presence_asked = Some(std::time::Instant::now());
         app.presence_asked_for = app.presence_targets().into_iter().collect();
+        // TURN credentials are renewed on their own clock too.
+        app.call.relays_asked = Some(std::time::Instant::now());
         app
     }
 

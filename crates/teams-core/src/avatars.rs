@@ -9,10 +9,11 @@ enum State {
     Ready(LoadedImage),
     Failed,
 }
-/// Where a picture comes from: the directory photo, or an app's icon (`largeImageUrl`).
+/// Where a picture comes from: the directory photo, a team's picture, or an app's icon (`largeImageUrl`).
 #[derive(Debug)]
 enum Source {
     Profile { mri: String, name: String },
+    Team { group_id: String, etag: String, name: String },
     Url(String),
 }
 /// Requests waiting for a download; more are ignored until the queue drains.
@@ -30,6 +31,16 @@ pub(crate) struct Cache {
 impl Cache {
     pub fn request(&mut self, id: String, mri: String, name: String) {
         self.queue(id, Source::Profile { mri, name });
+    }
+    pub fn request_team(&mut self, id: String, group_id: String, etag: String, name: String) {
+        self.queue(
+            id,
+            Source::Team {
+                group_id,
+                etag,
+                name,
+            },
+        );
     }
     /// An app's icon in place of the directory's generic picture, which it replaces once.
     pub fn request_icon(&mut self, id: String, url: String) {
@@ -86,6 +97,13 @@ impl Cache {
                 async move {
                     let key = match &source {
                         Source::Profile { mri, name } => format!("{mri}\n{name}"),
+                        Source::Team {
+                            group_id,
+                            etag,
+                            name,
+                        } => {
+                            format!("team\n{group_id}\n{etag}\n{name}")
+                        }
                         Source::Url(url) => url.clone(),
                     };
                     let cached = disk_cache::photo(&key).await;
@@ -96,6 +114,11 @@ impl Cache {
                                 Source::Profile { mri, name } => {
                                     client.profile_picture(mri, name).await
                                 }
+                                Source::Team {
+                                    group_id,
+                                    etag,
+                                    name,
+                                } => client.team_picture(group_id, etag, name).await,
                                 Source::Url(url) => client.download_image(url).await,
                             };
                             match (downloaded, stale) {

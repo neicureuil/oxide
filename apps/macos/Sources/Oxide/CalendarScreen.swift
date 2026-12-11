@@ -20,6 +20,7 @@ struct CalendarScreen: View {
     @AppStorage("calendarMode") private var mode: CalendarMode = .week
     @State private var anchor = Date()
     @State private var destructive: String?
+    @State private var note = ""
     /// For one date of a series: whether edits and answers go to the whole series.
     @State private var wholeSeries = false
     @State private var index = CalendarIndex()
@@ -79,6 +80,7 @@ struct CalendarScreen: View {
             return .handled
         }
         .onChange(of: model?.events, initial: true) { _, events in index = CalendarIndex(events ?? []) }
+        .onChange(of: model?.selected?.id) { _, _ in note = "" }
         .onAppear {
             loadRange()
             focused = true
@@ -89,7 +91,12 @@ struct CalendarScreen: View {
         }
         .confirmationDialog(destructive == "cancel" ? L("ui.calendar_screen.cancel_the_meeting_and_notify_attendees") : L("ui.calendar_screen.delete_this_event_from_your_calendar"), isPresented: Binding(get: { destructive != nil }, set: { if !$0 { destructive = nil } })) {
             Button(destructive == "cancel" ? L("ui.calendar_screen.cancel_meeting") : L("ui.calendar_screen.delete"), role: .destructive) {
-                send(destructive == "cancel" ? .cancel(series: wholeSeries) : .delete(series: wholeSeries))
+                if destructive == "cancel" {
+                    send(.cancel(series: wholeSeries, message: note))
+                    note = ""
+                } else {
+                    send(.delete(series: wholeSeries))
+                }
                 destructive = nil
             }
         }
@@ -130,7 +137,7 @@ struct CalendarScreen: View {
             ProgressView(L("ui.calendar_screen.loading_event")).frame(width: 330, height: 200)
         } else if let event = model?.selected {
             Divider()
-            CalendarEventDetails(event: event, wholeSeries: $wholeSeries, destructive: $destructive, join: join).frame(width: 330)
+            CalendarEventDetails(event: event, wholeSeries: $wholeSeries, destructive: $destructive, note: $note, join: join).frame(width: 330)
         } else if mode == .agenda {
             Divider()
             VStack(spacing: 10) {

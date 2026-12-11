@@ -119,7 +119,7 @@ struct NotificationSettingsPage: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            Muted(L("ui.notification_settings_view.a_preset_rewrites_every_row_below"), size: 12)
+            Muted(L("ui.notification_settings_view.changing_a_team_row_switches_to_custom"), size: 12)
         }
     }
 

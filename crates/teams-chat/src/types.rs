@@ -47,7 +47,17 @@ pub struct Message {
 
 impl Message {
     pub fn is_deleted(&self) -> bool {
-        self.properties.get("deletetime").is_some_and(|v| {
+        self.stamped("deletetime")
+    }
+
+    /// Edited since it was sent (`properties.edittime`).
+    pub fn is_edited(&self) -> bool {
+        self.stamped("edittime")
+    }
+
+    /// Whether property `key` holds a time, as a string or a number.
+    fn stamped(&self, key: &str) -> bool {
+        self.properties.get(key).is_some_and(|v| {
             v.as_str().is_some_and(|s| !s.is_empty() && s != "0")
                 || v.as_u64().is_some_and(|n| n > 0)
         })
@@ -76,6 +86,9 @@ pub struct OutgoingMessage {
     pub content: String,
     pub imdisplayname: String,
     pub properties: OutgoingProperties,
+    /// AMS object ids of the images pasted in `content`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub amsreferences: Vec<String>,
 }
 
 impl OutgoingMessage {
@@ -92,7 +105,41 @@ impl OutgoingMessage {
             content: html.into(),
             imdisplayname: display_name.into(),
             properties: OutgoingProperties::default(),
+            amsreferences: vec![],
         }
+    }
+
+    /// New content for `original`, as the web client's edit: its client id (else `new_id`) and properties are kept, `edittime` is now.
+    pub fn edit_of(
+        original: &Message,
+        new_id: impl FnOnce() -> String,
+        html: impl Into<String>,
+        display_name: impl Into<String>,
+    ) -> Self {
+        let kept = |key: &str| match original.properties.get(key) {
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(Value::Null) | None => None,
+            Some(other) => Some(other.to_string()),
+        };
+        let defaults = OutgoingProperties::default();
+        let client_id = original
+            .clientmessageid
+            .clone()
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(new_id);
+        let mut message = Self::html(client_id, html, display_name);
+        message.properties = OutgoingProperties {
+            cards: kept("cards").unwrap_or(defaults.cards),
+            links: kept("links").unwrap_or(defaults.links),
+            files: kept("files").unwrap_or(defaults.files),
+            importance: kept("importance").unwrap_or_default(),
+            subject: kept("subject").unwrap_or_default(),
+            title: kept("title").unwrap_or_default(),
+            quoted_messages: kept("qtdMsgs"),
+            edit_time: Some(chrono::Utc::now().timestamp_millis()),
+            ..defaults
+        };
+        message
     }
 }
 
@@ -111,6 +158,12 @@ pub struct OutgoingProperties {
     /// A card's `messageBack` text: the bot gets the invoke, not this message.
     #[serde(rename = "skipfanouttobots", skip_serializing_if = "std::ops::Not::not")]
     pub skip_fan_out_to_bots: bool,
+    /// The messages quoted as replies, `[{messageId, sender, time}]` as a JSON string.
+    #[serde(rename = "qtdMsgs", skip_serializing_if = "Option::is_none")]
+    pub quoted_messages: Option<String>,
+    /// Epoch ms of an edit.
+    #[serde(rename = "edittime", skip_serializing_if = "Option::is_none")]
+    pub edit_time: Option<i64>,
 }
 
 impl Default for OutgoingProperties {
@@ -125,6 +178,8 @@ impl Default for OutgoingProperties {
             title: String::new(),
             format_variant: "TEAMS".into(),
             skip_fan_out_to_bots: false,
+            quoted_messages: None,
+            edit_time: None,
         }
     }
 }
@@ -507,6 +562,30 @@ mod identity_tests {
                 serde_json::from_value(serde_json::json!({"from":from})).unwrap();
             assert_eq!(message.sender_mri(), "8:orgid:alice");
         }
+    }
+
+    #[test]
+    fn an_edit_keeps_the_client_id_and_properties_of_the_original() {
+        let original: Message = serde_json::from_value(serde_json::json!({
+            "id": "1", "clientmessageid": "42",
+            "properties": {"files": "[{\"title\":\"a.pdf\"}]", "importance": "high", "subject": "Sujet",
+                "qtdMsgs": [{"messageId": "7"}], "mentions": "[{\"mri\":\"x\"}]"}
+        }))
+        .unwrap();
+        let edit = OutgoingMessage::edit_of(&original, || "new".into(), "<p>b</p>", "Moi");
+        let wire = serde_json::to_value(&edit).unwrap();
+        assert_eq!(wire["clientmessageid"], "42");
+        assert_eq!(wire["properties"]["files"], "[{\"title\":\"a.pdf\"}]");
+        assert_eq!(wire["properties"]["importance"], "high");
+        assert_eq!(wire["properties"]["subject"], "Sujet");
+        assert_eq!(wire["properties"]["qtdMsgs"], "[{\"messageId\":\"7\"}]");
+        assert_eq!(wire["properties"]["mentions"], "[]");
+        assert!(wire["properties"]["edittime"].as_i64().is_some());
+        assert!(wire.get("amsreferences").is_none());
+        let bare: Message = serde_json::from_value(serde_json::json!({"id": "1"})).unwrap();
+        let edit = OutgoingMessage::edit_of(&bare, || "new".into(), "", "Moi");
+        assert_eq!(edit.clientmessageid, "new");
+        assert_eq!(edit.properties.cards, "[]");
     }
 
     #[test]

@@ -591,3 +591,68 @@ async fn channel_listing_preserves_hidden_flags_from_wrapped_csa_response() {
     assert_eq!(channels[0].extra["isFavorite"], false);
     assert_eq!(channels[0].channel_type, "Private");
 }
+
+/// Hands out an SSO token for any resource, like a session the app pre-authorized.
+struct SsoAuth(StaticAuthenticator);
+impl Authenticator for SsoAuth {
+    fn base_url(&self, service: Service) -> Result<Url, AuthError> {
+        self.0.base_url(service)
+    }
+    async fn authorize(&self, service: Service, headers: &mut HeaderMap) -> Result<(), AuthError> {
+        self.0.authorize(service, headers).await
+    }
+    async fn sso_token(&self, resource: &str) -> Result<String, AuthError> {
+        Ok(format!("token-for-{resource}"))
+    }
+}
+#[tokio::test]
+async fn a_silent_auth_answer_sends_the_search_again_with_an_sso_token() {
+    let server = MockServer::start().await;
+    let invoke = "/base/v1/agents/28%3ABOT/invoke";
+    Mock::given(method("POST"))
+        .and(path(invoke))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"value": {"authentication": {"token": "token-for-api://app.test/botid-BOT"}}}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"composeExtension": {"type": "message", "text": "Connecté"}}),
+        ))
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(invoke))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"composeExtension": {
+            "type": "silentAuth",
+            "suggestedActions": {"actions": [{"type": "openUrl", "value": "https://login.test/x"}]}}})))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let auth = StaticAuthenticator::new().with_service(
+        Service::ChatService,
+        Url::parse(&format!("{}/base/", server.uri())).unwrap(),
+    );
+    let client = ChatClient::new(Arc::new(SsoAuth(auth)));
+    let mut target = teams_chat::ExtensionTarget {
+        bot_id: "BOT".into(),
+        app_id: "app".into(),
+        thread_id: CONV.into(),
+        display_name: "Moi".into(),
+        sso_resource: Some("api://app.test/botid-BOT".into()),
+    };
+    let query = json!({"commandId": "search", "parameters": []});
+    let answer = client
+        .extension_invoke(&target, "composeExtension/query", query.clone())
+        .await
+        .unwrap();
+    assert_eq!(answer, teams_chat::ExtensionAnswer::Message("Connecté".into()));
+
+    // Without a resource naming the bot, the sign-in link is shown as before.
+    target.sso_resource = None;
+    let answer = client
+        .extension_invoke(&target, "composeExtension/query", query)
+        .await
+        .unwrap();
+    assert!(matches!(answer, teams_chat::ExtensionAnswer::OpenUrl { .. }));
+}

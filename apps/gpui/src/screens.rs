@@ -105,7 +105,7 @@ fn builtin_step(this: &mut Oxide, step: &str, _window: &mut Window, cx: &mut Con
             let Some(chat) = arg.parse::<usize>().ok().and_then(|n| this.sidebar.as_ref()?.chats.get(n).cloned()) else {
                 return false;
             };
-            this.send(Action::Select { target: Target { team: None, id: chat.id } });
+            this.send(Action::Select { target: Target { team: chat.team, id: chat.id } });
         }
         "action" => {
             let action = match arg {

@@ -73,7 +73,9 @@ pub async fn drive<A: Authenticator + 'static>(
                 Command::RemoteProvisionalMedia(sdp) => report(Event::RemoteProvisionalMedia(sdp)),
                 Command::RemoteOffer(sdp) => report(Event::RemoteOffer(sdp)),
                 // This driver sends no media (probes, roster-only joins).
-                Command::SendLimits(_) | Command::LocalOfferRejected { .. } => {}
+                Command::SendLimits(_)
+                | Command::LocalOfferRejected { .. }
+                | Command::LocalMute(_) => {}
             }
         }
         report(Event::Changed(&session));

@@ -7,6 +7,7 @@ pub mod driver;
 pub mod history;
 mod http;
 pub mod meeting_link;
+pub mod microphone;
 pub mod payload;
 pub mod sdp;
 pub mod session;
@@ -14,7 +15,7 @@ pub mod trap;
 pub mod voicemail;
 
 pub use history::{CallDirection, CallLog, CallParticipant, CallState};
-pub use meeting_link::{MeetingCoordinates, MeetingLink};
+pub use meeting_link::{MeetingCode, MeetingCoordinates, MeetingLink};
 pub use voicemail::{Voicemail, VoicemailClient};
 
 use teams_auth::AuthError;

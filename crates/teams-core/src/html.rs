@@ -354,6 +354,10 @@ fn walk(element: ElementRef<'_>, parent: &Style, flow: &mut Flow, images: &mut V
             flow.append(&emoji_text(element), &style);
             return;
         }
+        ("ss", _) => {
+            flow.append(&skype_emoticon(element), &style);
+            return;
+        }
         (_, "Mention") | ("at", _) => style.mention = true,
         ("blockquote" | "quote", _) => {
             flow.block(quote(element, &style, images));
@@ -472,6 +476,19 @@ pub(crate) fn image_src<'a>(element: ElementRef<'a>) -> Option<&'a str> {
         .into_iter()
         .filter_map(|key| element.value().attr(key))
         .find(|s| !s.trim().is_empty() && !s.starts_with("blob:"))
+}
+/// `<ss type="smile">:)</ss>`: the web client draws the emoticon its `type` names, not the text.
+fn skype_emoticon(element: ElementRef<'_>) -> String {
+    let kind = element.value().attr("type").unwrap_or_default();
+    if let Some((emoji, _)) = crate::emoji::known(kind) {
+        return emoji;
+    }
+    let inner: String = element.text().collect();
+    if inner.trim().is_empty() {
+        crate::emoji::reaction(kind).0
+    } else {
+        inner.trim().to_owned()
+    }
 }
 /// Teams emoji are images of a Unicode character: keep the character in the text.
 pub(crate) fn emoji_text(element: ElementRef<'_>) -> String {
@@ -879,6 +896,13 @@ mod tests {
         );
         assert!(doc.images.is_empty());
         assert_eq!(doc.text(), "Bravo 👏 !\n👍");
+    }
+    #[test]
+    fn skype_emoticons_show_the_emoji_their_type_names() {
+        let doc = parse(
+            r#"<p><ss type="1f600_grinningfacewithbigeyes">😃</ss> <ss type="inconnu">:)</ss> <ss type="vide"></ss></p>"#,
+        );
+        assert_eq!(doc.text(), "😀 :) :vide:");
     }
     #[test]
     fn mentions_and_rgb_colors_are_styled() {

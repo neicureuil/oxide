@@ -126,10 +126,7 @@ fn clear_formatting(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxid
         this,
         false,
         |style| {
-            *style = ComposerFormat {
-                alignment: "left".into(),
-                ..Default::default()
-            }
+            *style = ComposerFormat::plain()
         },
         window,
         cx,

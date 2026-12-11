@@ -50,8 +50,8 @@ pub use app::files::{
 pub use app::formatting::{ComposerBlock, ComposerFormat};
 pub use app::chat_admin::{AddPeopleView, ChatAdminAction, ChatAdminView, ShareHistory};
 pub use app::teams_admin::{
-    GalleryJoin, GalleryTeamView, GalleryView, JoinCodeView, NewTeamVisibility, TeamsAdminAction,
-    TeamsAdminView,
+    GalleryJoin, GalleryTeamView, GalleryView, JoinCodeView, NewTeamView, NewTeamVisibility,
+    TeamLabelChoice, TeamsAdminAction, TeamsAdminView,
 };
 pub use app::extensions::{
     ComposerCardView, ExtensionAppView, ExtensionCommandView, ExtensionFormView, ExtensionLinkView,
@@ -109,6 +109,13 @@ pub enum Action {
         action: TeamListAction,
     },
     OpenActivity {
+        id: String,
+    },
+    SetActivityRead {
+        id: String,
+        read: bool,
+    },
+    DeleteActivity {
         id: String,
     },
     MoreActivity,
@@ -269,6 +276,10 @@ pub enum Action {
     Edit {
         id: String,
     },
+    /// Answers message `id`: its quote line opens the draft, sent as the web client's Reply quote.
+    Reply {
+        id: String,
+    },
     CancelEdit,
     SaveEdit,
     Delete {
@@ -340,6 +351,10 @@ fn message(app: &App, action: Action) -> Option<Msg> {
         Action::Navigate { nav } => Msg::Navigate(nav),
         Action::SetFilter { filter } => Msg::SetFilter(filter),
         Action::OpenActivity { id } => Msg::Activity(app::activity::ActivityMsg::Open(id)),
+        Action::SetActivityRead { id, read } => {
+            Msg::Activity(app::activity::ActivityMsg::SetRead(id, read))
+        }
+        Action::DeleteActivity { id } => Msg::Activity(app::activity::ActivityMsg::Delete(id)),
         Action::MoreActivity => Msg::Activity(app::activity::ActivityMsg::More),
         Action::LoadAvatar { id, name } => Msg::LoadAvatar(id, name),
         Action::SetTab { tab } => Msg::SetTab(tab),
@@ -395,6 +410,7 @@ fn message(app: &App, action: Action) -> Option<Msg> {
         Action::CreateChat => Msg::CreateChat,
         Action::React { id, key } => ConversationMsg::React { id, key }.into(),
         Action::Edit { id } => Msg::Edit(id),
+        Action::Reply { id } => Msg::Reply(id),
         Action::CancelEdit => Msg::CancelEdit,
         Action::SaveEdit => Msg::SaveEdit,
         Action::Delete { id } => ConversationMsg::Delete(id).into(),
@@ -580,7 +596,7 @@ impl Inner {
         L: Fn(&'static str) -> F + Send + 'static,
         F: Future<Output = bool> + Send,
     {
-        let locale = emoji::locale();
+        let locale = teams_i18n::locale();
         if has(locale) {
             return;
         }
@@ -718,6 +734,20 @@ impl OxideCore {
             *current = active;
             changed
         });
+    }
+    /// What is seen of the user, for presence and read receipts: idle is decided here; banners follow [`Self::set_active`].
+    pub fn set_user_activity(
+        &self,
+        seconds_since_input: u64,
+        locked_or_asleep: bool,
+        hidden: bool,
+    ) {
+        self.inner
+            .queue(Event::Msg(Msg::Me(app::me::MeMsg::Activity {
+                since_input: Duration::from_secs(seconds_since_input),
+                locked_or_asleep,
+                hidden,
+            })));
     }
     /// File of a ready preview, handed over once: Swift keeps the only decoded copy.
     pub fn take_image(&self, src: String) -> Option<ImageData> {

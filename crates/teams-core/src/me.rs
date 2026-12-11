@@ -11,10 +11,32 @@ type Saving =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), teams_chat::Error>> + Send>>;
 /// `presencePostHeartbeatIntervalInMs`: the endpoint's heartbeat.
 const HEARTBEAT: Duration = Duration::from_secs(120);
+/// `appIdleTimeoutInMs`: without input for this long, the user is idle.
+const APP_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a status just chosen is shown while UPS still reports the previous one.
 const PROPAGATION: Duration = Duration::from_secs(30);
 /// "Never" for a note, as the web client writes it.
 const NEVER: &str = "9999-12-31T00:00:00.000Z";
+
+/// What the presence endpoint says of a call, as `callingClientStateEvent` sets it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum CallPresence {
+    #[default]
+    None,
+    InCall,
+    /// In a call and sharing the screen.
+    Presenting,
+}
+impl CallPresence {
+    /// `(availability, activity)` of `publishPresenceWithCallState`.
+    fn wire(self) -> (&'static str, &'static str) {
+        match self {
+            Self::None => ("Available", "Available"),
+            Self::InCall => ("Busy", "InACall"),
+            Self::Presenting => ("DoNotDisturb", "Presenting"),
+        }
+    }
+}
 
 /// A status the user can pick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -165,6 +187,12 @@ pub(crate) enum MeMsg {
     Loaded(u64, Result<Option<Presence>, String>),
     /// The endpoint was published (`true`) or its heartbeat sent (`false`).
     Endpoint(u64, bool, Result<(), (String, bool)>),
+    /// What the platform sees of the user (`IdleTracker`): idle is decided here.
+    Activity {
+        since_input: Duration,
+        locked_or_asleep: bool,
+        hidden: bool,
+    },
     RepliesLoaded(u64, Result<AutomaticReplies, String>),
     RepliesSaved(u64, OutOfOffice, Result<(), String>),
 }
@@ -181,6 +209,11 @@ pub(crate) struct MeState {
     endpoint: String,
     published: bool,
     heartbeat: Option<std::time::Instant>,
+    /// No input for `APP_IDLE_TIMEOUT`, or the session locked: `machineState` is not `Active`.
+    idle: bool,
+    /// The window is minimized, hidden or covered: the open conversation is out of sight.
+    hidden: bool,
+    call: CallPresence,
 }
 
 impl App {
@@ -275,11 +308,12 @@ impl App {
                 let publish = !me.published;
                 me.published = true;
                 let setup = client.clone();
+                let state = me.call.wire();
                 let ready = {
                     let endpoint = endpoint.clone();
                     async move {
                         if publish {
-                            let _ = setup.publish_endpoint(&endpoint).await;
+                            let _ = setup.publish_endpoint(&endpoint, state).await;
                         }
                     }
                 };
@@ -333,13 +367,49 @@ impl App {
                 )
             }
             MeMsg::Endpoint(_, published, result) => {
-                if let Err((_, gone)) = result {
-                    // A forgotten endpoint is published again on the next tick.
-                    if gone || published {
+                match result {
+                    // UPS forgot the endpoint: create it again at once, as `postHeartbeat` does.
+                    Err((_, true)) if !published => {
                         self.me_state.published = false;
+                        self.presence_heartbeat(true)
                     }
+                    // A failed publication is tried again on the next heartbeat.
+                    Err(_) if published => {
+                        self.me_state.published = false;
+                        Task::none()
+                    }
+                    _ => Task::none(),
                 }
-                Task::none()
+            }
+            MeMsg::Activity {
+                since_input,
+                locked_or_asleep,
+                hidden,
+            } => {
+                let idle = locked_or_asleep || since_input >= APP_IDLE_TIMEOUT;
+                let was_reading = self.client_active();
+                let me = &mut *self.me_state;
+                let became_active = me.idle && !idle;
+                let changed = me.idle != idle;
+                (me.idle, me.hidden) = (idle, hidden);
+                let read = if !was_reading && self.client_active() {
+                    self.back_in_sight()
+                } else {
+                    Task::none()
+                };
+                if !changed {
+                    return read;
+                }
+                // `processAppStateChange`: a heartbeat at once, and back at the desk the endpoint is Available again.
+                let me = &*self.me_state;
+                // An endpoint not yet published is by the heartbeat itself.
+                let republish = became_active && me.call == CallPresence::None && me.published;
+                Task::batch([
+                    read,
+                    self.presence_heartbeat(true),
+                    if republish { self.publish_call_presence() } else { Task::none() },
+                    if became_active { self.resubscribe_on_active() } else { Task::none() },
+                ])
             }
             MeMsg::Saved(_, result) => {
                 let me = &mut *self.me_state;
@@ -396,32 +466,58 @@ impl App {
     pub(crate) fn publish_presence_endpoint(&mut self) -> Task<Msg> {
         self.me_state.published = false;
         self.me_state.heartbeat = None;
-        self.presence_heartbeat(true)
+        self.presence_heartbeat(false)
     }
-    /// Keeps the endpoint alive (`activityReporting: Direct` heartbeat), republishing it when UPS forgot it.
-    pub(crate) fn presence_heartbeat(&mut self, active: bool) -> Task<Msg> {
+    /// `clientState` is Active or VeryActive: the open conversation is in sight of a user at the desk, or a call is on.
+    pub(crate) fn client_active(&self) -> bool {
+        let me = &*self.me_state;
+        me.call != CallPresence::None || !(me.idle || me.hidden)
+    }
+    /// Says on the endpoint that a call started, a share began or the call ended, as `publishPresenceWithCallState`.
+    pub(crate) fn sync_call_presence(&mut self, call: CallPresence) -> Task<Msg> {
+        if self.me_state.call == call {
+            return Task::none();
+        }
+        self.me_state.call = call;
+        self.publish_call_presence()
+    }
+    /// PUTs the endpoint with the call's state; UPS creates it if it was forgotten.
+    fn publish_call_presence(&mut self) -> Task<Msg> {
         let Some(client) = self.client.clone() else {
             return Task::none();
         };
         let generation = self.generation;
         let me = &mut *self.me_state;
         let endpoint = me.endpoint().to_owned();
-        if me.heartbeat.is_some_and(|at| at.elapsed() < HEARTBEAT) {
+        let state = me.call.wire();
+        me.published = true;
+        Task::perform(
+            async move {
+                client
+                    .publish_endpoint(&endpoint, state)
+                    .await
+                    .map_err(|e| (e.to_string(), false))
+            },
+            move |r| Msg::Me(MeMsg::Endpoint(generation, true, r)),
+        )
+    }
+    /// Keeps the endpoint alive (`activityReporting: Direct` heartbeat), republishing it when forgotten; `now` skips the 120 s wait.
+    pub(crate) fn presence_heartbeat(&mut self, now: bool) -> Task<Msg> {
+        let Some(client) = self.client.clone() else {
+            return Task::none();
+        };
+        let generation = self.generation;
+        let me = &mut *self.me_state;
+        if !now && me.heartbeat.is_some_and(|at| at.elapsed() < HEARTBEAT) {
             return Task::none();
         }
         me.heartbeat = Some(std::time::Instant::now());
         if !me.published {
-            me.published = true;
-            return Task::perform(
-                async move {
-                    client
-                        .publish_endpoint(&endpoint)
-                        .await
-                        .map_err(|e| (e.to_string(), false))
-                },
-                move |r| Msg::Me(MeMsg::Endpoint(generation, true, r)),
-            );
+            return self.publish_call_presence();
         }
+        let endpoint = me.endpoint().to_owned();
+        // `isAppActive` of a desktop client: the machine is in use.
+        let active = !me.idle;
         Task::perform(
             async move {
                 client
@@ -434,6 +530,10 @@ impl App {
             },
             move |r| Msg::Me(MeMsg::Endpoint(generation, false, r)),
         )
+    }
+    /// This app's presence endpoint id, the one subscriptions belong to.
+    pub(crate) fn ensure_presence_endpoint_id(&mut self) -> String {
+        self.me_state.endpoint().to_owned()
     }
     /// The endpoint to remove when signing out, if one was published.
     pub(crate) fn presence_endpoint(&self) -> Option<String> {
@@ -508,7 +608,9 @@ fn from_wire(replies: &AutomaticReplies, now: DateTime<Local>) -> OutOfOffice {
         start_ms: start,
         end_ms: end,
         internal_message: replies.internal_reply_message.trim().to_owned(),
-        reply_outside: replies.external_audience != ExternalAudience::None,
+        // As on the web: the outside switch shows off while the replies are.
+        reply_outside: replies.status != RepliesStatus::Disabled
+            && replies.external_audience != ExternalAudience::None,
         outside_audience: if replies.external_audience == ExternalAudience::All {
             OutsideAudience::All
         } else {
@@ -517,7 +619,7 @@ fn from_wire(replies: &AutomaticReplies, now: DateTime<Local>) -> OutOfOffice {
         external_message: replies.external_reply_message.trim().to_owned(),
     }
 }
-/// `status` from the two switches, `none` without outside replies, the period only when scheduled.
+/// `status` from the two switches, `none` without outside replies (the outside message is kept), the period only when scheduled.
 fn to_wire(settings: &OutOfOffice) -> AutomaticReplies {
     AutomaticReplies {
         status: match (settings.enabled, settings.scheduled) {
@@ -526,11 +628,7 @@ fn to_wire(settings: &OutOfOffice) -> AutomaticReplies {
             (true, false) => RepliesStatus::AlwaysEnabled,
         },
         internal_reply_message: settings.internal_message.trim().to_owned(),
-        external_reply_message: if settings.reply_outside {
-            settings.external_message.trim().to_owned()
-        } else {
-            String::new()
-        },
+        external_reply_message: settings.external_message.trim().to_owned(),
         external_audience: match (settings.reply_outside, settings.outside_audience) {
             (false, _) => ExternalAudience::None,
             (true, OutsideAudience::ContactsOnly) => ExternalAudience::ContactsOnly,
@@ -634,9 +732,14 @@ mod tests {
         assert_eq!(settings.end_ms - settings.start_ms, 86_400_000);
         settings.enabled = true;
         settings.internal_message = " Absent ".into();
+        settings.external_message = "Away".into();
         let wire = to_wire(&settings);
         assert_eq!(wire.status, RepliesStatus::AlwaysEnabled);
         assert_eq!(wire.external_audience, ExternalAudience::None);
+        assert_eq!(
+            wire.external_reply_message, "Away",
+            "kept for the next time"
+        );
         assert_eq!(wire.internal_reply_message, "Absent");
         assert!(wire.scheduled_start_date_time.is_none());
         settings.scheduled = true;
@@ -647,6 +750,11 @@ mod tests {
         assert!(wire.scheduled_end_date_time.unwrap().ends_with('Z'));
         settings.end_ms = settings.start_ms;
         assert!(validate_replies(&settings).is_err());
+        let off = AutomaticReplies {
+            external_audience: ExternalAudience::All,
+            ..AutomaticReplies::default()
+        };
+        assert!(!from_wire(&off, now).reply_outside, "off with the replies");
     }
     #[test]
     fn notes_are_escaped_paragraphs() {

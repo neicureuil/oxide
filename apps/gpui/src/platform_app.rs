@@ -1,5 +1,4 @@
-//! The `AppDelegate` parts GPUI leaves out (`App.swift`): hanging up before quitting, re-reading the
-//! notification permission on activation, and VoiceOver announcements.
+//! What GPUI's `AppDelegate` leaves out (`App.swift`): hang up before quitting, permission refresh, announcements, idle watch.
 use crate::platform::{Event, post};
 use block2::RcBlock;
 use objc2::MainThreadMarker;
@@ -10,15 +9,24 @@ use objc2_app_kit::{
     NSAccessibilityAnnouncementKey, NSAccessibilityAnnouncementRequestedNotification,
     NSAccessibilityPostNotificationWithUserInfo, NSAccessibilityPriorityKey,
     NSAccessibilityPriorityLevel, NSApplication, NSApplicationDidBecomeActiveNotification,
-    NSApplicationTerminateReply,
+    NSApplicationDidChangeOcclusionStateNotification, NSApplicationOcclusionState,
+    NSApplicationTerminateReply, NSWorkspace, NSWorkspaceDidWakeNotification,
+    NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
+    NSWorkspaceWillSleepNotification,
 };
-use objc2_foundation::{NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSString};
+use objc2_foundation::{
+    NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
+    NSNotificationName, NSNumber, NSString,
+};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
+use teams_core::OxideCore;
 
 static IN_CALL: AtomicBool = AtomicBool::new(false);
 /// Set once the call is hung up: the next quit request goes through.
 static HUNG_UP: AtomicBool = AtomicBool::new(false);
+static LOCKED: AtomicBool = AtomicBool::new(false);
+static ASLEEP: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn set_in_call(in_call: bool) {
     IN_CALL.store(in_call, Ordering::Relaxed);
@@ -70,17 +78,55 @@ pub(crate) fn install() {
     }
 
     // Notifications may have been allowed or refused in System Settings meanwhile.
-    let became_active =
-        RcBlock::new(|_: NonNull<NSNotification>| crate::platform::refresh_permission());
+    observe(
+        &NSNotificationCenter::defaultCenter(),
+        unsafe { NSApplicationDidBecomeActiveNotification },
+        crate::platform::refresh_permission,
+    );
+}
+
+/// Calls `on` for every `name` posted to `center`, for the app's life.
+pub(crate) fn observe(
+    center: &NSNotificationCenter,
+    name: &NSNotificationName,
+    on: impl Fn() + 'static,
+) {
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| on());
     let token: Retained<_> = unsafe {
-        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-            Some(NSApplicationDidBecomeActiveNotification),
-            None,
-            None,
-            &became_active,
-        )
+        center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
     };
     std::mem::forget(token);
+}
+
+/// The session locking, the screens or the Mac sleeping and the window's occlusion, each checked at once.
+pub(crate) fn watch_activity() {
+    let set_and_check = |flag: &'static AtomicBool, value: bool| {
+        move || {
+            flag.store(value, Ordering::Relaxed);
+            post(Event::Activity);
+        }
+    };
+    let distributed = NSDistributedNotificationCenter::defaultCenter();
+    let locked = NSString::from_str("com.apple.screenIsLocked");
+    let unlocked = NSString::from_str("com.apple.screenIsUnlocked");
+    observe(&distributed, &locked, set_and_check(&LOCKED, true));
+    observe(&distributed, &unlocked, set_and_check(&LOCKED, false));
+    let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+    let sleep = unsafe {
+        [
+            (NSWorkspaceScreensDidSleepNotification, true),
+            (NSWorkspaceScreensDidWakeNotification, false),
+            (NSWorkspaceWillSleepNotification, true),
+            (NSWorkspaceDidWakeNotification, false),
+        ]
+    };
+    for (name, asleep) in sleep {
+        observe(&workspace, name, set_and_check(&ASLEEP, asleep));
+    }
+    let occlusion = unsafe { NSApplicationDidChangeOcclusionStateNotification };
+    observe(&NSNotificationCenter::defaultCenter(), occlusion, || {
+        post(Event::Activity);
+    });
 }
 
 /// Quits again, now that the call is hung up (or the 3 s are over).
@@ -108,4 +154,23 @@ pub(crate) fn announce(text: &str) {
             Some(&info),
         );
     }
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
+}
+
+/// Time since the last input, locked or asleep, and the window out of sight, as `IdleTracker.check`.
+pub(crate) fn report_activity(core: &OxideCore) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    // `kCGEventSourceStateCombinedSessionState` and `kCGAnyInputEventType`; needs no accessibility permission.
+    let quiet = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
+    let away = LOCKED.load(Ordering::Relaxed) || ASLEEP.load(Ordering::Relaxed);
+    let hidden = !NSApplication::sharedApplication(mtm)
+        .occlusionState()
+        .contains(NSApplicationOcclusionState::Visible);
+    core.set_user_activity(quiet as u64, away, hidden);
 }

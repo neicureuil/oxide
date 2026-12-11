@@ -31,13 +31,15 @@ pub struct Seen {
     pub origins: Vec<String>,
     /// Query strings of each handshake.
     pub handshakes: Vec<String>,
+    /// Query strings of each long poll.
+    pub poll_queries: Vec<String>,
 }
 
 struct Inner {
     base: Url,
     seen: Mutex<Seen>,
     commands: broadcast::Sender<String>,
-    ack_pings: Mutex<bool>,
+    ack_events: Mutex<bool>,
     /// Handshake offers only `xhr-polling`, like the real service did for us.
     polling_only: Mutex<bool>,
     /// Frames waiting for the next long poll.
@@ -61,7 +63,7 @@ impl FakeTrouter {
             base: Url::parse(&format!("http://{addr}/")).unwrap(),
             seen: Mutex::default(),
             commands,
-            ack_pings: Mutex::new(true),
+            ack_events: Mutex::new(true),
             polling_only: Mutex::new(false),
             queue: Mutex::default(),
             queued: tokio::sync::Notify::new(),
@@ -94,9 +96,9 @@ impl FakeTrouter {
     pub fn seen(&self) -> Seen {
         self.0.seen.lock().unwrap().clone()
     }
-    /// Whether pings are acknowledged; off makes the client reconnect.
-    pub fn ack_pings(&self, ack: bool) {
-        *self.0.ack_pings.lock().unwrap() = ack;
+    /// Whether pings and other events are acknowledged; off makes the client reconnect.
+    pub fn ack_events(&self, ack: bool) {
+        *self.0.ack_events.lock().unwrap() = ack;
     }
     /// Offer only `xhr-polling` at the next handshakes.
     pub fn polling_only(&self, only: bool) {
@@ -229,10 +231,10 @@ async fn serve(fake: FakeTrouter, mut socket: WebSocket) {
                 let Some(Ok(Message::Text(text))) = frame else { return };
                 let text = text.to_string();
                 fake.0.seen.lock().unwrap().frames.push(text.clone());
-                // Ack pings, like Trouter: `5:<n>+::{"name":"ping"}` → `6:::<n>`.
+                // Ack events, like Trouter: `5:<n>+::{"name":"ping"}` → `6:::<n>`.
                 if let Some(packet) = crate::sio::Packet::decode(&text)
-                    && packet.event_parts().is_some_and(|(name, _)| name == "ping")
-                    && *fake.0.ack_pings.lock().unwrap()
+                    && packet.event_parts().is_some()
+                    && *fake.0.ack_events.lock().unwrap()
                     && let Some(id) = packet.id
                 {
                     let _ = socket.send(Message::text(format!("6:::{id}"))).await;
@@ -260,10 +262,15 @@ fn framed(packets: &[String]) -> String {
 }
 
 /// Long poll: the first one opens the session, later ones return queued frames or a noop.
-async fn poll(State(fake): State<FakeTrouter>, Path(_sid): Path<String>) -> String {
+async fn poll(
+    State(fake): State<FakeTrouter>,
+    Path(_sid): Path<String>,
+    RawQuery(query): RawQuery,
+) -> String {
     let first = {
         let mut seen = fake.0.seen.lock().unwrap();
         seen.polls += 1;
+        seen.poll_queries.push(query.unwrap_or_default());
         seen.polls == 1
     };
     if first {

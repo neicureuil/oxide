@@ -16,7 +16,6 @@ pub struct Seen {
     /// Headers of each join, lower-case names.
     pub join_headers: Vec<BTreeMap<String, String>>,
     pub leaves: Vec<Value>,
-    pub mutes: Vec<(String, Value)>,
     pub keep_alives: u32,
     pub attaches: Vec<Value>,
     /// Ids added with `addParticipant`.
@@ -168,12 +167,21 @@ impl FakeConversation {
 
     /// Lets the latest joiner in.
     pub fn admit(&self) {
-        if let Some(url) = self.link("/conversationRequest/links/localParticipantUpdate") {
-            self.callback(
-                &url,
-                json!({"sequenceNumber": self.next_sequence(), "selfParticipant": {"state": "Connected"}}),
-            );
-        }
+        self.own_endpoint("call");
+    }
+
+    /// The latest joiner's roster entry, its endpoint in the `call` or the `lobby`.
+    fn own_endpoint(&self, state: &str) {
+        let (Some(id), Some(endpoint)) = (
+            self.link("/participants/from/id"),
+            self.link("/participants/from/endpointId"),
+        ) else {
+            return;
+        };
+        self.roster_entry(
+            &id,
+            json!({"displayName": "Moi", "endpoints": {endpoint: {state: {}}}}),
+        );
     }
 
     /// Someone joins or leaves (`None`) the meeting.
@@ -256,7 +264,7 @@ async fn join(
         "conversationController": controller.as_str(),
         "sequenceNumber": 1,
         "links": {
-            "leave": link("leave"), "mute": link("mute"), "unmute": link("unmute"),
+            "leave": link("leave"), "updateEndpointState": link("endpointState"), "unmute": link("unmute"),
             "notificationLinks": link("links"), "admit": link("admit"), "addParticipant": link("add"),
         },
         "selfParticipant": {"enableCaptcha": false, "enforceConsentToJoin": false},
@@ -289,13 +297,8 @@ async fn join(
                 );
             }
         }
-        if pushed.0.lobby
-            && let Some(url) = pushed.link("/conversationRequest/links/localParticipantUpdate")
-        {
-            pushed.callback(
-                &url,
-                json!({"sequenceNumber": pushed.next_sequence(), "selfParticipant": {"state": "InLobby"}}),
-            );
+        if pushed.0.lobby {
+            pushed.own_endpoint("lobby");
         }
     });
     Json(response)
@@ -322,7 +325,6 @@ async fn operation(
             return (StatusCode::OK, Json(json!({})));
         }
         "leave" => seen.leaves.push(body),
-        "mute" | "unmute" => seen.mutes.push((op, body)),
         "links" => seen.keep_alives += 1,
         "add" => {
             seen.added.extend(

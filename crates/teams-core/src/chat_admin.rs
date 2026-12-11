@@ -261,7 +261,7 @@ impl App {
                 Task::perform(
                     async move {
                         let r = client
-                            .search_people(&query)
+                            .search_people_for(&query, teams_chat::PeoplePicker::AddToChat)
                             .await
                             .map_err(|e| e.to_string());
                         (query, r)
@@ -357,7 +357,7 @@ impl App {
                 self.set_favorite(&chat_id, pinned);
                 self.chat_admin.busy += 1;
                 let folder = self.favorites_folder.clone();
-                let order = self.favorite_order();
+                let order = self.favorites_property_order();
                 let id = chat_id.clone();
                 Task::perform(
                     async move {
@@ -643,8 +643,8 @@ impl App {
             .count()
     }
     /// Pinned chats in their list order, for the `favorites` property.
-    fn favorite_order(&self) -> Vec<String> {
-        self.pinned_order
+    fn favorites_property_order(&self) -> Vec<String> {
+        self.favorite_order
             .iter()
             .filter(|id| self.is_favorite_id(id))
             .cloned()
@@ -660,12 +660,12 @@ impl App {
         });
         if pinned {
             ids.insert(id.to_owned());
-            if !self.pinned_order.iter().any(|p| p == id) {
-                self.pinned_order.push(id.to_owned());
+            if !self.favorite_order.iter().any(|p| p == id) {
+                self.favorite_order.push(id.to_owned());
             }
         } else {
             ids.remove(id);
-            self.pinned_order.retain(|p| p != id);
+            self.favorite_order.retain(|p| p != id);
         }
         *self.favorites = Some(ids);
     }

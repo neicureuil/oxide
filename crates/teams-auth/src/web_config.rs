@@ -1,6 +1,6 @@
 //! Settings of the web client's `config-prod` bundle, cached for a week in `~/Library/Caches/Oxide/web-config.json` (stale copy kept offline).
 use std::path::PathBuf;
-use std::sync::RwLock;
+use std::sync::{Once, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -10,8 +10,6 @@ use url::Url;
 use crate::AuthError;
 
 const PAGE: &str = "https://teams.microsoft.com/v2/";
-/// Teams sends other browsers to an "unsupported browser" page.
-const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Bundle of the production configuration, listed by the page.
 const BUNDLE: &str = "config-prod-";
@@ -32,6 +30,8 @@ pub struct WebConfig {
     pub runtime_url: Option<String>,
     /// `stickerUrlConfig.cdnVersion`, the `v=` of sticker images.
     pub sticker_cdn_version: Option<String>,
+    /// The page's `__VERSION__`, the build in the web client's `x-ms-client-version`.
+    pub build_version: Option<String>,
     /// Unix seconds of the download.
     fetched_at: u64,
 }
@@ -43,20 +43,35 @@ impl WebConfig {
 }
 
 static CURRENT: RwLock<Option<WebConfig>> = RwLock::new(None);
+static CACHE_READ: Once = Once::new();
 /// One download at a time: the others then find it fresh.
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The configuration last read, in this run or from the cache, however old.
 pub fn current() -> Option<WebConfig> {
-    let memory = CURRENT
+    read(WebConfig::clone)
+}
+
+/// The page's `__VERSION__` last read, without copying the rest of the configuration.
+pub fn build_version() -> Option<String> {
+    read(|config| config.build_version.clone())?
+}
+
+/// The configuration in memory, completed from the disk cache on the first call only.
+fn read<T>(f: impl FnOnce(&WebConfig) -> T) -> Option<T> {
+    CACHE_READ.call_once(|| {
+        if let Some(cached) = read_cache() {
+            CURRENT
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert(cached);
+        }
+    });
+    CURRENT
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    memory.or_else(|| {
-        let cached = read_cache()?;
-        set(cached.clone());
-        Some(cached)
-    })
+        .as_ref()
+        .map(f)
 }
 
 /// [`current`] while less than a week old, else downloaded again; the old copy when the download fails.
@@ -135,7 +150,6 @@ fn write_cache(config: &WebConfig) {
 async fn get(http: &reqwest::Client, url: Url) -> Result<String, AuthError> {
     let response = http
         .get(url)
-        .header("user-agent", USER_AGENT)
         .timeout(TIMEOUT)
         .send()
         .await
@@ -157,8 +171,24 @@ async fn download(http: &reqwest::Client, page: &Url) -> Result<WebConfig, AuthE
     Ok(WebConfig {
         fetched_at: now(),
         runtime_url: bundle_url(page, &html, RUNTIME).map(String::from),
+        build_version: page_version(&html),
         ..config
     })
+}
+
+/// `__VERSION__="26110100726"`, which the page sets before loading the client.
+fn page_version(html: &str) -> Option<String> {
+    let (_, rest) = html.split_once("__VERSION__")?;
+    let rest = rest
+        .trim_start_matches([' ', '='])
+        .strip_prefix(['"', '\''])?;
+    let version = &rest[..rest.find(['"', '\''])?];
+    valid_version(version).then(|| version.to_owned())
+}
+fn valid_version(version: &str) -> bool {
+    (1..=32).contains(&version.len())
+        && version.starts_with(|c: char| c.is_ascii_digit())
+        && version.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
 fn bundle_url(page: &Url, html: &str, prefix: &str) -> Option<Url> {
@@ -182,6 +212,7 @@ fn parse(script: &str) -> WebConfig {
         emoji_metadata_path: text("emojiMetadataCdnPath"),
         runtime_url: None,
         sticker_cdn_version: number_in(script, "stickerUrlConfig", "cdnVersion"),
+        build_version: None,
         fetched_at: 0,
     })
 }
@@ -240,6 +271,7 @@ fn sanitized(config: WebConfig) -> WebConfig {
             })
         }),
         sticker_cdn_version: config.sticker_cdn_version,
+        build_version: config.build_version.filter(|v| valid_version(v)),
         fetched_at: 0,
     }
 }
@@ -266,6 +298,7 @@ mod tests {
                 ),
                 runtime_url: None,
                 sticker_cdn_version: Some("5".into()),
+                build_version: None,
                 fetched_at: 0,
             }
         );
@@ -304,6 +337,7 @@ mod tests {
             emoji_metadata_path: Some("https://elsewhere.example/".into()),
             runtime_url: Some("http://cdn.example/runtime-1.js".into()),
             sticker_cdn_version: None,
+            build_version: Some("1415/x".into()),
             fetched_at: 0,
         });
         assert_eq!(config, WebConfig::default());
@@ -355,7 +389,7 @@ mod tests {
             .and(path("/v2/"))
             .and(header_regex("user-agent", r"Version/[0-9.]+ Safari/"))
             .respond_with(ResponseTemplate::new(200).set_body_string(
-                r#"<script>load([{path:"/assets/runtime-123.js"},{path:"/assets/config-prod-abc.js",isPolyfill:!1}])</script>"#,
+                r#"<script>window.__debug_containerVersion__="CONTAINER_VERSION=26110100726",__VERSION__="26110100726";load([{path:"/assets/runtime-123.js"},{path:"/assets/config-prod-abc.js",isPolyfill:!1}])</script>"#,
             ))
             .mount(&server)
             .await;
@@ -371,7 +405,19 @@ mod tests {
             config.runtime_url,
             Some(format!("{}/assets/runtime-123.js", server.uri()))
         );
+        assert_eq!(config.build_version.as_deref(), Some("26110100726"));
         assert!(config.fresh());
+    }
+
+    #[test]
+    fn the_build_is_read_from_the_page_or_left_to_the_default() {
+        assert_eq!(
+            page_version(r#"x,__VERSION__ = '26261.303.5165.1465';"#).as_deref(),
+            Some("26261.303.5165.1465")
+        );
+        assert_eq!(page_version(r#"__VERSION__="";"#), None);
+        assert_eq!(page_version(r#"__VERSION__="1<script>";"#), None);
+        assert_eq!(page_version("no version"), None);
     }
 
     #[tokio::test]

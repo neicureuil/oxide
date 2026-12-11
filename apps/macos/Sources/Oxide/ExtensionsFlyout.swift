@@ -116,6 +116,7 @@ struct ExtensionsFlyout: View {
         }
         if let link = view?.link {
             Button(link.title) { store.send(.openUrl(url: link.url)) }.buttonStyle(OutlineButtonStyle())
+            if link.asksCode { SignInCodeField { send(.signInCode(code: $0)) } }
         }
     }
 
@@ -219,6 +220,23 @@ private struct AppIcon: View {
         }
         .frame(width: side, height: side)
         .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// The code a bot's sign-in page shows when it cannot hand it back to Teams itself.
+private struct SignInCodeField: View {
+    let submit: (String) -> Void
+    @State private var code = ""
+    var body: some View {
+        HStack(spacing: 8) {
+            TextField(L("ui.extensions.sign_in_code"), text: $code)
+                .textFieldStyle(.roundedBorder)
+                .font(.figtree(13))
+                .onSubmit { submit(code) }
+            Button(L("ui.extensions.continue")) { submit(code) }
+                .buttonStyle(OutlineButtonStyle())
+                .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
     }
 }
 

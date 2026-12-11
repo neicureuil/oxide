@@ -272,12 +272,11 @@ impl<A: Authenticator> CalendarClient<A> {
             |headers| {
                 headers.remove("x-skypetoken");
                 headers.insert("x-ms-migration", HeaderValue::from_static("True"));
-                headers.insert("x-ms-client-type", HeaderValue::from_static("web"));
+                net::insert_web_client_headers(headers);
                 headers.insert(
-                    "x-ms-client-version",
-                    HeaderValue::from_static(teams_auth::CLIENT_VERSION),
+                    "x-client-ui-language",
+                    HeaderValue::from_static(teams_i18n::locale()),
                 );
-                headers.insert("x-client-ui-language", HeaderValue::from_static("fr-FR"));
             },
         )
         .await?;
@@ -386,8 +385,12 @@ impl<A: Authenticator> CalendarClient<A> {
             .await
             .map(drop)
     }
-    pub async fn cancel(&self, event: &Event) -> Result<(), Error> {
-        let mut body = json!({"cancellationMessage":""});
+    /// `message` goes to the attendees with the cancellation; the web leaves the key out when empty.
+    pub async fn cancel(&self, event: &Event, message: &str) -> Result<(), Error> {
+        let mut body = json!({});
+        if !message.trim().is_empty() {
+            body["cancellationMessage"] = json!(message);
+        }
         if let Some(cid) = event
             .extra
             .get("skypeTeamsData")
@@ -405,12 +408,13 @@ impl<A: Authenticator> CalendarClient<A> {
         .await
         .map(drop)
     }
-    pub async fn respond(&self, id: &str, response: Response) -> Result<(), Error> {
-        self.respond_with(id, response, true).await
+    /// `message` is sent to the organizer with the answer.
+    pub async fn respond(&self, id: &str, response: Response, message: &str) -> Result<(), Error> {
+        self.respond_with(id, response, true, message).await
     }
     /// `notify: false` doesn't tell the organizer, as the web client does for the exception it answers before its series.
-    pub async fn respond_with(&self, id: &str, response: Response, notify: bool) -> Result<(), Error> {
-        self.request(Method::PUT, self.event_url(id, "respond")?, Some(json!({"responseType":response.wire(),"sendResponse":notify,"comment":"","attendance":"None"}))).await.map(drop)
+    pub async fn respond_with(&self, id: &str, response: Response, notify: bool, message: &str) -> Result<(), Error> {
+        self.request(Method::PUT, self.event_url(id, "respond")?, Some(json!({"responseType":response.wire(),"sendResponse":notify,"comment":message}))).await.map(drop)
     }
 }
 

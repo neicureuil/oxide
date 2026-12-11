@@ -107,7 +107,7 @@ impl<T> ByLocale<T> {
     /// The catalog of the app's language, or of the other one while it downloads.
     pub(crate) fn current(&self) -> Option<Arc<T>> {
         let catalogs = self.0.read().unwrap_or_else(|e| e.into_inner());
-        let locale = locale();
+        let locale = teams_i18n::locale();
         catalogs
             .iter()
             .find(|(l, _)| *l == locale)
@@ -133,13 +133,6 @@ pub fn set_cache_dir(path: PathBuf) {
     let _ = CACHE_DIR.set(path);
 }
 /// The manifest of the app's language.
-pub(crate) fn locale() -> &'static str {
-    if teams_i18n::english() {
-        "en-us"
-    } else {
-        "fr-fr"
-    }
-}
 fn current() -> Option<Arc<Catalog>> {
     #[cfg(test)]
     tests::install_fixture();
@@ -278,19 +271,29 @@ fn unicode(id: &str) -> Option<String> {
 
 /// The emoji to show for a reaction key, and a readable name for its tooltip.
 pub fn reaction(key: &str) -> (String, String) {
-    let (id, modifier) = match key.rsplit_once("-tone") {
+    known(key).unwrap_or_else(|| {
+        // Unknown id: its name is still more useful than nothing.
+        let name = name_of(split_tone(key).0);
+        (format!(":{name}:"), name)
+    })
+}
+/// The emoji and name of a catalog or Unicode key, when it is one.
+pub(crate) fn known(key: &str) -> Option<(String, String)> {
+    let (id, modifier) = split_tone(key);
+    let (base, name) = current()
+        .and_then(|c| c.keys.get(id).cloned())
+        .or_else(|| unicode(id).map(|base| (base, name_of(id))))?;
+    Some((with_tone(&base, modifier), name))
+}
+/// `like-tone2` → (`like`, its skin tone modifier).
+fn split_tone(key: &str) -> (&str, Option<char>) {
+    match key.rsplit_once("-tone") {
         Some((id, n)) if n.len() == 1 => (id, n.chars().next().and_then(tone)),
         _ => (key, None),
-    };
-    let fallback = id.split_once('_').map_or(id, |(_, name)| name).to_owned();
-    let found = current()
-        .and_then(|c| c.keys.get(id).cloned())
-        .or_else(|| unicode(id).map(|base| (base, fallback.clone())));
-    match found {
-        Some((base, name)) => (with_tone(&base, modifier), name),
-        // Unknown id: its name is still more useful than nothing.
-        None => (format!(":{fallback}:"), fallback),
     }
+}
+fn name_of(id: &str) -> String {
+    id.split_once('_').map_or(id, |(_, name)| name).to_owned()
 }
 /// The catalog emoticon whose artwork shows this reaction, if it has one.
 pub fn artwork(key: &str) -> Option<String> {

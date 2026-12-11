@@ -150,7 +150,7 @@ fn meeting_chats_open_the_prejoin_screen_and_join_with_the_chosen_devices() {
     let Some(CallKind::Meeting(meeting)) = app.call.prejoin.as_ref().map(|p| &p.kind) else {
         panic!()
     };
-    assert_eq!(meeting.thread_id, "19:meeting_abc@thread.v2");
+    assert_eq!(meeting.thread_id.as_deref(), Some("19:meeting_abc@thread.v2"));
     assert_eq!(meeting.organizer_id.as_deref(), Some("org"));
     assert_eq!(meeting.tenant_id.as_deref(), Some("ten"));
 
@@ -242,7 +242,7 @@ fn roster_roles_consent_and_connection_time_reach_the_view() {
         json!({"participants": {
         "8:orgid:me": {"displayName": "Moi"},
         "8:orgid:o": {"displayName": "Olga", "role": "Organizer"},
-        "8:orgid:g": {"displayName": "Invité", "state": "InLobby"}}}),
+        "8:orgid:g": {"displayName": "Invité", "endpoints": {"e": {"lobby": {}}}}}}),
     ));
     let _ = app.call_pushed(&pushed("call/acceptance/", json!({})));
     let call = app.call_part().active.unwrap();
@@ -1042,4 +1042,38 @@ fn recording_needs_a_connected_call() {
     assert!(!app.call_part().active.unwrap().can_record);
     let _ = app.update_call(CallMsg::RecorderToken(app.generation, id, Err("x".into())));
     assert_eq!(app.call_part().active.unwrap().recording, RecordingView::None, "nothing shown before the call connects");
+}
+
+#[test]
+fn relays_are_fetched_ahead_renewed_when_old_and_reused_by_calls() {
+    let mut app = ready();
+    let fetches = |task: &Task<Msg>| task.0.iter().filter(|j| matches!(j, Job::Future(_))).count();
+    assert_eq!(fetches(&app.renew_relays()), 1);
+    assert_eq!(fetches(&app.renew_relays()), 0, "asked already");
+
+    let credentials = TrapCredentials::parse(&json!({"expires": 28800,
+        "tokens": [{"username": "u", "password": "p"}]}))
+    .unwrap();
+    let _ = app.update_call(CallMsg::TrapReceived(app.generation, Some(credentials.clone()), None));
+    assert_eq!(fetches(&app.renew_relays()), 0, "still fresh");
+    let client = app.client.clone().unwrap();
+    let task = app.fetch_relays(client, "call".into());
+    let [Job::Done(Msg::Call(CallMsg::Relays(_, _, servers)))] = &task.0[..] else {
+        panic!("the cached credentials are used at once");
+    };
+    assert_eq!(servers[0].username.as_deref(), Some("u"));
+
+    let old = Instant::now() - credentials.refresh_after();
+    app.call.relays = Some((credentials, old));
+    assert_eq!(fetches(&app.renew_relays()), 1, "renewed before they expire");
+
+    // Failures are asked again less and less often; a call keeps what it fetched.
+    let _ = app.update_call(CallMsg::TrapReceived(app.generation, None, None));
+    let _ = app.update_call(CallMsg::TrapReceived(app.generation, None, None));
+    assert_eq!(app.call.relays_retry, Duration::from_secs(120));
+    app.call.relays = None;
+    let fresh = TrapCredentials::parse(&json!({"expires": 60, "username": "v", "password": "q"})).unwrap();
+    let task = app.update_call(CallMsg::TrapReceived(app.generation, Some(fresh), Some("call".into())));
+    assert!(matches!(&task.0[..], [Job::Done(Msg::Call(CallMsg::Relays(..)))]));
+    assert!(app.call.relays.is_some() && app.call.relays_retry.is_zero());
 }

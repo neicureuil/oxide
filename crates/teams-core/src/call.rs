@@ -1,12 +1,15 @@
 //! The one active call: TURN credentials, native local media, NGC signalling and push-routed callbacks.
 use super::*;
+use super::me::CallPresence;
 use serde_json::Value;
+use std::time::Instant;
 use teams_calling::client::ConversationClient;
+use teams_calling::microphone::Microphone;
 use teams_calling::payload::{self, Callbacks, Local, Media, Target};
 use teams_calling::session::{
     CallKind, CallSession, Command, EndReason, Input, Op, Phase, RecorderState, Recording, Timer,
 };
-use teams_calling::trap::{self, TrapClient};
+use teams_calling::trap::{self, TrapClient, TrapCredentials};
 use teams_calling::{MeetingLink, sdp};
 use teams_i18n::{t, tf};
 
@@ -20,14 +23,11 @@ fn offers_video(sdp: &str) -> bool {
     })
 }
 
-/// `teamsEchoBotMri` when the web client's configuration was never read.
-const ECHO_BOT_MRI: &str = "28:cf28171e-fcfd-47e4-a1d6-79460b0b3ca0";
-
 /// The Echo Bot of the web client's configuration.
 pub(crate) fn echo_bot_mri() -> String {
     teams_auth::web_config::current()
         .and_then(|config| config.echo_bot_mri)
-        .unwrap_or_else(|| ECHO_BOT_MRI.to_owned())
+        .unwrap_or_else(|| teams_calling::history::ECHO_BOT_MRI.to_owned())
 }
 
 /// Cameras shown at once in a group call, one video line each (web `numVideoChannelsGvc`, `nonMultiStreamChannels` 9).
@@ -252,6 +252,8 @@ pub enum CallAction {
 pub(crate) enum CallMsg {
     Action(CallAction),
     Relays(u64, String, Vec<IceServerView>),
+    /// Credentials fetched ahead, or for the call whose id it carries.
+    TrapReceived(u64, Option<TrapCredentials>, Option<String>),
     EchoChat(u64, String, Result<String, String>),
     Http(u64, String, Op, Result<Value, u16>),
     Timer(u64, String, Timer),
@@ -372,6 +374,11 @@ pub(crate) struct CallState {
     prejoin: Option<Prejoin>,
     error: Option<String>,
     echo_chat: Option<(String, String)>,
+    /// TURN credentials and when they came, fetched ahead of calls and renewed like the web client's.
+    relays: Option<(TrapCredentials, Instant)>,
+    pub(crate) relays_asked: Option<Instant>,
+    /// How long after a failed request TRAP is asked again, doubled up to an hour.
+    relays_retry: Duration,
     /// Built once per session, like the calendar client.
     client: std::sync::OnceLock<ConversationClient<AppAuthenticator>>,
 }
@@ -381,6 +388,35 @@ struct Prejoin {
     kind: CallKind,
     title: String,
     watch: Option<CallSession>,
+}
+
+/// The first and the longest wait before asking TRAP again after it failed.
+const RELAYS_RETRY: (Duration, Duration) = (Duration::from_secs(60), Duration::from_secs(3600));
+
+/// TURN credentials, `None` when TRAP fails.
+async fn trap_credentials(client: Client) -> Option<TrapCredentials> {
+    match TrapClient::new(client.authenticator()).credentials().await {
+        Ok(credentials) => {
+            teams_calling::diagnostics::record("TRAP credentials received");
+            Some(credentials)
+        }
+        Err(e) => {
+            teams_calling::diagnostics::record(&format!("TRAP failed: {e}"));
+            None
+        }
+    }
+}
+
+/// ICE servers of `credentials`; without them, STUN may still work outside corporate networks.
+fn relay_views(credentials: Option<&TrapCredentials>) -> Vec<IceServerView> {
+    trap::ice_servers(credentials, trap::DEFAULT_RELAY)
+        .into_iter()
+        .map(|s| IceServerView {
+            urls: s.urls,
+            username: s.username,
+            credential: s.credential,
+        })
+        .collect()
 }
 
 /// A session's request or timer, answered as `CallMsg::Http` or `CallMsg::Timer`.
@@ -698,7 +734,7 @@ impl App {
 
     fn begin_call(&mut self, kind: CallKind, title: String, video: bool, muted: bool) -> Task<Msg> {
         let meeting_chat = match &kind {
-            CallKind::Meeting(meeting) => Some(meeting.thread_id.clone()),
+            CallKind::Meeting(meeting) => meeting.thread_id.clone(),
             _ => None,
         };
         let task = self.start_call(kind, title, video, muted);
@@ -737,9 +773,7 @@ impl App {
             let person = teams_chat::Person {
                 mri: bot.id.clone(),
                 display_name: "Echo Bot".into(),
-                friendly_name: String::new(),
-                email: String::new(),
-                role: None,
+                ..Default::default()
             };
             return Task::perform(
                 async move {
@@ -754,34 +788,38 @@ impl App {
         self.fetch_relays(client, id)
     }
 
-    /// TURN credentials for a call, then `CallMsg::Relays`.
+    /// TURN credentials for a call, the renewed ones when still valid, then `CallMsg::Relays`.
     fn fetch_relays(&self, client: Client, id: String) -> Task<Msg> {
         let g = self.generation;
-        let trap = TrapClient::new(client.authenticator());
-        Task::perform(
-            async move {
-                // Without TURN credentials, STUN may still work outside corporate networks.
-                let credentials = match trap.credentials().await {
-                    Ok(c) => {
-                        teams_calling::diagnostics::record("TRAP credentials received");
-                        Some(c)
-                    }
-                    Err(e) => {
-                        teams_calling::diagnostics::record(&format!("TRAP failed: {e}"));
-                        None
-                    }
-                };
-                trap::ice_servers(credentials.as_ref(), trap::DEFAULT_RELAY)
-                    .into_iter()
-                    .map(|s| IceServerView {
-                        urls: s.urls,
-                        username: s.username,
-                        credential: s.credential,
-                    })
-                    .collect()
-            },
-            move |servers| Msg::Call(CallMsg::Relays(g, id, servers)),
-        )
+        if let Some((credentials, at)) = &self.call.relays
+            && at.elapsed().as_secs() < credentials.expires
+        {
+            let servers = relay_views(Some(credentials));
+            return Task::done(Msg::Call(CallMsg::Relays(g, id, servers)));
+        }
+        Task::perform(trap_credentials(client), move |credentials| {
+            Msg::Call(CallMsg::TrapReceived(g, credentials, Some(id)))
+        })
+    }
+
+    /// `refreshRelaysFromConfig`: credentials fetched once signed in, then again before they get old.
+    pub(crate) fn renew_relays(&mut self) -> Task<Msg> {
+        let Some(client) = self.client.clone() else {
+            return Task::none();
+        };
+        let due = self.call.relays.as_ref().is_none_or(|(c, at)| at.elapsed() >= c.refresh_after());
+        let asked = self
+            .call
+            .relays_asked
+            .is_some_and(|at| at.elapsed() < self.call.relays_retry.max(RELAYS_RETRY.0));
+        if !due || asked {
+            return Task::none();
+        }
+        self.call.relays_asked = Some(Instant::now());
+        let g = self.generation;
+        Task::perform(trap_credentials(client), move |credentials| {
+            Msg::Call(CallMsg::TrapReceived(g, credentials, None))
+        })
     }
 
     fn local(&self) -> Local {
@@ -790,7 +828,7 @@ impl App {
             display_name: self.display_name.clone(),
             endpoint_id: self.calls.push.endpoint.clone(),
             participant_id: uuid::Uuid::new_v4().to_string(),
-            language_id: "fr-fr".into(),
+            language_id: teams_i18n::locale().into(),
         }
     }
 
@@ -875,6 +913,10 @@ impl App {
                         call_id: id,
                         retry,
                     }));
+                }
+                Command::LocalMute(muted) => {
+                    call.muted = muted;
+                    tasks.push(Task::effect(Effect::MediaSetMuted { call_id: id, muted }));
                 }
                 Command::RemoteProvisionalMedia(blob) => {
                     tasks.push(Task::effect(Effect::MediaRemoteProvisionalDescription {
@@ -1094,6 +1136,28 @@ impl App {
                             local: true,
                         })
                     }
+                }
+            }
+            CallMsg::TrapReceived(g, credentials, call) => {
+                if g != self.generation {
+                    return Task::none();
+                }
+                let servers = relay_views(credentials.as_ref());
+                match credentials {
+                    Some(credentials) => {
+                        self.call.relays = Some((credentials, Instant::now()));
+                        self.call.relays_asked = None;
+                        self.call.relays_retry = Duration::ZERO;
+                    }
+                    // A tenant without relays is not asked every minute for ever.
+                    None => {
+                        self.call.relays_asked = Some(Instant::now());
+                        self.call.relays_retry = (self.call.relays_retry * 2).clamp(RELAYS_RETRY.0, RELAYS_RETRY.1);
+                    }
+                }
+                match call {
+                    Some(id) => Task::done(Msg::Call(CallMsg::Relays(g, id, servers))),
+                    None => Task::none(),
                 }
             }
             CallMsg::Relays(g, id, servers) => {
@@ -1351,6 +1415,7 @@ impl App {
                     service,
                 );
                 session.replace_other_devices = call.replace_other_devices;
+                session.mic = Microphone::new(call.muted);
                 let Some(active) = self.call.active.as_mut() else {
                     return Task::none();
                 };
@@ -1464,6 +1529,8 @@ impl App {
             CallAction::NetworkChanged => {
                 // The old socket is likely dead: reconnect at once rather than wait for pings.
                 let restart = self.restart_realtime();
+                // The chat channel only hurries, as the web client's `expediteIfPending` when back online.
+                self.notifications.wake_push();
                 let ice = self
                     .call
                     .active
@@ -1475,20 +1542,22 @@ impl App {
                         })
                     })
                     .unwrap_or_else(Task::none);
-                Task::batch([restart, ice])
+                Task::batch([restart, ice, self.restore_when_online()])
             }
             CallAction::Hangup => self.hang_up(),
             CallAction::SetMuted { muted } => {
                 let Some(call) = self.call.active.as_mut().filter(|c| c.ended.is_none()) else {
                     return Task::none();
                 };
+                // The session decides: the service may have muted us and must lift it first.
+                if call.session.is_some() {
+                    return self.step(Input::SetMuted(muted));
+                }
                 call.muted = muted;
-                let effect = Task::effect(Effect::MediaSetMuted {
+                Task::effect(Effect::MediaSetMuted {
                     call_id: call.id.clone(),
                     muted,
-                });
-                // Local mute is enough in a 1:1 call; meetings also learn it server-side.
-                Task::batch([effect, self.step(Input::SetMuted(muted))])
+                })
             }
             CallAction::Dismiss => {
                 if self.call.active.as_ref().is_some_and(|c| c.ended.is_some()) {
@@ -1500,17 +1569,11 @@ impl App {
     }
 
     fn meeting_link(&mut self, url: &str) -> Option<teams_calling::MeetingCoordinates> {
-        match MeetingLink::parse(url) {
-            Some(MeetingLink::Coordinates(meeting)) => Some(meeting),
-            Some(MeetingLink::Code { .. }) => {
-                self.call.error = Some(t("core.call.meet_meeting_links_are_not_supported").into());
-                None
-            }
-            None => {
-                self.call.error = Some(t("core.call.unrecognized_teams_meeting_link").into());
-                None
-            }
+        let meeting = MeetingLink::parse(url).map(MeetingLink::into_coordinates);
+        if meeting.is_none() {
+            self.call.error = Some(t("core.call.unrecognized_teams_meeting_link").into());
         }
+        meeting
     }
 
     fn prepare(&mut self, meeting: teams_calling::MeetingCoordinates, title: String) -> Task<Msg> {
@@ -1567,10 +1630,11 @@ impl App {
         }
         id.starts_with("19:meeting_")
             .then(|| teams_calling::MeetingCoordinates {
-                thread_id: id.to_owned(),
+                thread_id: Some(id.to_owned()),
                 message_id: "0".into(),
                 tenant_id: field("tenantId"),
                 organizer_id: field("organizerId"),
+                code: None,
             })
     }
 
@@ -1641,6 +1705,15 @@ impl App {
         self.call.active.as_ref().is_some_and(|c| c.ended.is_none())
     }
 
+    /// What the presence endpoint says of the call: connected, and sharing the screen or not.
+    pub(crate) fn call_presence(&self) -> CallPresence {
+        match self.call.active.as_ref().filter(|c| c.in_phase(Phase::Connected)) {
+            Some(call) if call.screen => CallPresence::Presenting,
+            Some(_) => CallPresence::InCall,
+            None => CallPresence::None,
+        }
+    }
+
     fn hang_up(&mut self) -> Task<Msg> {
         match self.call.active.as_ref() {
             // Hanging up while it rings declines.
@@ -1651,7 +1724,7 @@ impl App {
             Some(_) => self.end_locally(EndReason {
                 code: 0,
                 sub_code: 0,
-                phrase: "LocalUserEnded".into(),
+                phrase: teams_calling::payload::LOCAL_USER_INITIATED.into(),
                 local: true,
             }),
             None => Task::none(),

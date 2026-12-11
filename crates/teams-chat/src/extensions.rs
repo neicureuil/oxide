@@ -37,6 +37,8 @@ pub struct MessageExtension {
     pub icon: Option<String>,
     /// The bot answering the invokes, without its `28:` prefix.
     pub bot_id: String,
+    /// `webApplicationInfo.resource` naming this bot: its searches sign in silently.
+    pub sso_resource: Option<String>,
     pub commands: Vec<ExtensionCommand>,
 }
 
@@ -121,13 +123,33 @@ fn extension(app: &Value) -> Option<MessageExtension> {
     if commands.is_empty() {
         return None;
     }
+    let bot_id = text(me, "botId")?.trim_start_matches("28:").to_owned();
     Some(MessageExtension {
         app_id: text(app, "id")?.to_owned(),
         name: text(app, "name")?.to_owned(),
         icon: https(text(app, "largeImageUrl").or_else(|| text(app, "smallImageUrl"))),
-        bot_id: text(me, "botId")?.trim_start_matches("28:").to_owned(),
+        sso_resource: app
+            .get("webApplicationInfo")
+            .and_then(|w| text(w, "resource"))
+            .filter(|r| names_bot(r, &bot_id))
+            .map(str::to_owned),
+        bot_id,
         commands,
     })
+}
+/// The web client's `^((https|api):/(/.+)?/botid-{botId})`: only such a resource is asked for the bot.
+fn names_bot(resource: &str, bot_id: &str) -> bool {
+    let rest = resource
+        .strip_prefix("https:/")
+        .or_else(|| resource.strip_prefix("api:/"));
+    rest.is_some_and(|r| r.starts_with('/') && r.contains(&format!("/botid-{bot_id}")))
+}
+/// `composeExtension` of type `silentAuth`: the bot waits for an SSO token.
+fn asks_silent_auth(v: &Value) -> bool {
+    roots(v)
+        .find_map(|root| root.get("composeExtension"))
+        .and_then(|ce| text(ce, "type"))
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("silentAuth"))
 }
 /// A command without `context` is offered in the compose box and the command box, as Teams does.
 fn compose_context(context: Option<&Value>) -> bool {
@@ -179,11 +201,12 @@ fn parameter(p: &Value) -> Option<ExtensionParameter> {
 }
 
 /// The bot's answer, whether bare (`{composeExtension}`, `{task}`) or wrapped in an InvokeResponse `body`/`value`.
+/// Where an invoke answer may hold its `composeExtension` or `task`.
+fn roots(v: &Value) -> impl Iterator<Item = &Value> {
+    [Some(v), v.get("body"), v.get("value")].into_iter().flatten()
+}
 pub fn answer(v: &Value) -> ExtensionAnswer {
-    for root in [Some(v), v.get("body"), v.get("value")]
-        .into_iter()
-        .flatten()
-    {
+    for root in roots(v) {
         if let Some(ce) = root.get("composeExtension") {
             return compose_extension(ce);
         }
@@ -337,17 +360,17 @@ pub struct ExtensionTarget {
     /// The conversation, `;messageid=` and the post when answering in a channel thread.
     pub thread_id: String,
     pub display_name: String,
+    pub sso_resource: Option<String>,
 }
 
-/// App ids of an entitlements answer: a bare array, or under `value`/`appEntitlements`; else its shape.
-fn entitled_ids(v: &Value) -> Result<Vec<String>, String> {
+/// App ids of an entitlements answer: a bare array, or under `value`/`appEntitlements`.
+fn entitled_ids(v: &Value) -> Option<Vec<String>> {
     let list = v
         .as_array()
         .or_else(|| v.get("appEntitlements")?.as_array())
         .or_else(|| v.get("value")?.as_array())
-        .or_else(|| v.pointer("/value/appEntitlements")?.as_array())
-        .ok_or_else(|| crate::fun::shape(v))?;
-    Ok(list
+        .or_else(|| v.pointer("/value/appEntitlements")?.as_array())?;
+    Some(list
         .iter()
         .filter(|e| {
             !text(e, "state").is_some_and(|s| {
@@ -376,13 +399,6 @@ impl<A: Authenticator> ChatClient<A> {
         language: &str,
         chat: Option<&str>,
     ) -> Result<ExtensionsLookup, Error> {
-        let decode = |endpoint: &'static str, shape: String| {
-            eprintln!("teams-chat: unexpected {endpoint} answer {shape}");
-            Error::Decode {
-                endpoint,
-                source: serde::de::Error::custom(format!("unexpected answer {shape}")),
-            }
-        };
         let user = self
             .mt(
                 "getAppEntitlements",
@@ -391,8 +407,9 @@ impl<A: Authenticator> ChatClient<A> {
                 None,
             )
             .await?;
-        let mut ids = entitled_ids(&user).map_err(|s| decode("getAppEntitlements", s))?;
-        let mut shapes = vec![format!("entitlements {}", crate::fun::shape(&user))];
+        let mut ids =
+            entitled_ids(&user).ok_or_else(|| Error::unexpected("getAppEntitlements", &user))?;
+        let mut shapes = vec![format!("entitlements {}", crate::error::shape(&user))];
         if let Some(chat) = chat {
             let path = format!(
                 "beta/chats/{}/apps/chatentitlements",
@@ -403,7 +420,7 @@ impl<A: Authenticator> ChatClient<A> {
                 .mt("getChatAppEntitlements", Method::GET, &path, None)
                 .await
             {
-                shapes.push(format!("chatentitlements {}", crate::fun::shape(&v)));
+                shapes.push(format!("chatentitlements {}", crate::error::shape(&v)));
                 ids.extend(entitled_ids(&v).unwrap_or_default());
             }
         }
@@ -456,7 +473,7 @@ impl<A: Authenticator> ChatClient<A> {
             };
             let page = extensions(&answer);
             if page.is_empty() {
-                shapes.push(format!("definitionsv2 {}", crate::fun::shape(&answer)));
+                shapes.push(format!("definitionsv2 {}", crate::error::shape(&answer)));
             }
             found.extend(page);
             if next.is_empty() || next == continuation {
@@ -479,7 +496,7 @@ impl<A: Authenticator> ChatClient<A> {
             let before = found.len();
             found.extend(extensions(&answer));
             if found.len() == before {
-                shapes.push(format!("batchedDefinitions {}", crate::fun::shape(&answer)));
+                shapes.push(format!("batchedDefinitions {}", crate::error::shape(&answer)));
             }
         }
         let mut seen = std::collections::HashSet::new();
@@ -500,8 +517,26 @@ impl<A: Authenticator> ChatClient<A> {
         &self,
         target: &ExtensionTarget,
         name: &str,
-        value: Value,
+        mut value: Value,
     ) -> Result<ExtensionAnswer, Error> {
+        let v = self.invoke_extension(target, name, &value).await?;
+        // `silentAuth`: the same search again with a token of the app's resource; the sign-in link otherwise.
+        if let Some(resource) = &target.sso_resource
+            && name == "composeExtension/query"
+            && asks_silent_auth(&v)
+            && let Ok(token) = self.auth.sso_token(resource).await
+        {
+            value["authentication"] = json!({"token": token});
+            return Ok(answer(&self.invoke_extension(target, name, &value).await?));
+        }
+        Ok(answer(&v))
+    }
+    async fn invoke_extension(
+        &self,
+        target: &ExtensionTarget,
+        name: &str,
+        value: &Value,
+    ) -> Result<Value, Error> {
         let body = json!({
             "name": name,
             "appId": target.app_id,
@@ -511,8 +546,7 @@ impl<A: Authenticator> ChatClient<A> {
             "conversation": {"id": target.thread_id},
         });
         let bot = format!("28:{}", target.bot_id);
-        let v = self.invoke_bot(&bot, &body).await?;
-        Ok(answer(&v))
+        self.invoke_bot(&bot, &body).await
     }
 }
 /// `composeExtension/query`: the first parameter holds the search, or `initialRun` when there is none.
@@ -549,6 +583,7 @@ mod tests {
         assert_eq!(found.len(), 1);
         let me = &found[0];
         assert_eq!(me.bot_id, "BOT");
+        assert_eq!(me.sso_resource, None);
         assert_eq!(
             me.commands
                 .iter()
@@ -565,7 +600,7 @@ mod tests {
         let v = json!({"appEntitlements": [{"id": "a", "state": "Installed"}, {"id": "b", "state": "Blocked"}, {"appId": "c"}]});
         assert_eq!(entitled_ids(&v).unwrap(), ["a", "c"]);
         assert_eq!(entitled_ids(&json!([{"id": "x"}])).unwrap(), ["x"]);
-        assert!(entitled_ids(&json!({"other": 1})).is_err());
+        assert!(entitled_ids(&json!({"other": 1})).is_none());
     }
     #[test]
     fn queries_send_the_first_parameter_or_initial_run() {
@@ -636,5 +671,15 @@ mod tests {
             ),
             ExtensionAnswer::Message("Envoyé".into())
         );
+    }
+    #[test]
+    fn only_a_resource_naming_the_bot_signs_in_silently() {
+        assert!(names_bot("api://app.test/botid-BOT", "BOT"));
+        assert!(names_bot("api://botid-BOT", "BOT"));
+        assert!(names_bot("https://app.test/sub/botid-BOT", "BOT"));
+        assert!(!names_bot("api://app.test/botid-OTHER", "BOT"));
+        assert!(!names_bot("api://app.test", "BOT"));
+        assert!(asks_silent_auth(&json!({"composeExtension": {"type": "silentAuth"}})));
+        assert!(!asks_silent_auth(&json!({"composeExtension": {"type": "auth"}})));
     }
 }

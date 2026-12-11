@@ -28,6 +28,8 @@ pub struct Flyout {
     /// The open form's typed values, by input id; dropped with the form.
     inputs: HashMap<String, Entity<TextInput>>,
     choices: HashMap<String, String>,
+    /// The code a bot's sign-in page shows, made when a sign-in asks for it.
+    sign_in_code: Option<Entity<TextInput>>,
     _subscription: Subscription,
 }
 
@@ -69,6 +71,7 @@ impl Flyout {
             pending: 0,
             inputs: HashMap::new(),
             choices: HashMap::new(),
+            sign_in_code: None,
             _subscription: subscription,
         }
     }
@@ -436,7 +439,43 @@ fn status(this: &mut Oxide, view: &ExtensionsView, cx: &mut Context<Oxide>) -> A
                         this.send(Action::OpenUrl { url: url.clone() })
                     })),
             )
+            .when(link.asks_code, |d| d.child(sign_in_code(this, cx)))
         })
+        .into_any_element()
+}
+
+/// The code a bot's sign-in page shows when it cannot hand it back to Teams itself.
+fn sign_in_code(this: &mut Oxide, cx: &mut Context<Oxide>) -> AnyElement {
+    let theme = this.theme;
+    let input = this
+        .ui
+        .composer
+        .apps
+        .sign_in_code
+        .get_or_insert_with(|| cx.new(|cx| TextInput::new(cx, tr("ui.extensions.sign_in_code"))))
+        .clone();
+    let code = input.clone();
+    div()
+        .flex()
+        .gap_2()
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .child(widgets::text_field(&input, &theme, cx)),
+        )
+        .child(
+            widgets::button(
+                "apps-sign-in-code",
+                tr("ui.extensions.continue"),
+                ButtonKind::Outline,
+                &theme,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let code = code.read(cx).text().to_owned();
+                send(this, ExtensionsAction::SignInCode { code });
+            })),
+        )
         .into_any_element()
 }
 

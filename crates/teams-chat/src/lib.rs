@@ -35,10 +35,13 @@ pub use notifications::{
     PartialChannelSettings,
 };
 pub use ooo::{AutomaticReplies, ExternalAudience, RepliesStatus};
-pub use people::Person;
-pub use presence::{ChosenAvailability, NOTE_LIMIT as STATUS_NOTE_LIMIT, Presence};
+pub use people::{PeoplePicker, Person};
+pub use presence::{ChosenAvailability, NOTE_LIMIT as STATUS_NOTE_LIMIT, Presence, pushed_presences};
 pub use reactions::Reaction;
 pub use search::{MessageHit, SearchFilters, SearchIn, SearchPage};
-pub use teams_admin::{GalleryPage, GalleryTeam, NewTeam, TeamVisibility};
+pub use teams_admin::{
+    Classification, GalleryPage, GalleryTeam, NewTeam, SensitivityLabel, TeamNaming, TeamPolicy,
+    TeamVisibility,
+};
 pub use types::*;
 pub use url_preview::UrlInfo;

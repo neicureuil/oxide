@@ -286,7 +286,7 @@ fn preset_card(view: &NotificationsView, theme: &Theme, cx: &mut Context<Oxide>)
             |this, preset, _, _| send(this, NotificationsAction::SetPreset { preset }),
         )))
         .child(widgets::muted(
-            tr("ui.notification_settings_view.a_preset_rewrites_every_row_below"),
+            tr("ui.notification_settings_view.changing_a_team_row_switches_to_custom"),
             12.,
             theme,
         ))

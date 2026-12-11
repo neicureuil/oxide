@@ -24,6 +24,52 @@ const VIEW: &str = "msnp24Equivalent";
 
 /// Client-side timeout of a long-poll request, as in the Teams client.
 const LONG_POLL_TIMEOUT: Duration = Duration::from_secs(90);
+/// `maxRetryCount` of the web client's `chatService` retry policy.
+const READ_RETRIES: u32 = 4;
+/// `minRetryIntervalMs` and `maxRetryTimeMs` of the same policy.
+const READ_RETRY_DELAY: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(300));
+/// `maxRetryCountForOfflineResponse`.
+const OFFLINE_RETRIES: u32 = 2;
+/// `maxEndpointFallbackCount`, 502 and 503 together.
+const FALLBACK_RETRIES: u32 = 3;
+
+/// Failures of a read so far, to decide whether it is sent again as the web client would.
+#[derive(Default)]
+struct ReadRetry {
+    attempts: u32,
+    offline: u32,
+    fallbacks: u32,
+}
+impl ReadRetry {
+    /// Delay before sending again after `error`, or `None` to give up.
+    fn next(&mut self, error: &Error) -> Option<Duration> {
+        if self.attempts >= READ_RETRIES {
+            return None;
+        }
+        let retry = match error {
+            Error::Http(_) => {
+                self.offline += 1;
+                self.offline <= OFFLINE_RETRIES
+            }
+            Error::Status {
+                status: http::StatusCode::BAD_GATEWAY | http::StatusCode::SERVICE_UNAVAILABLE,
+                ..
+            } => {
+                self.fallbacks += 1;
+                self.fallbacks <= FALLBACK_RETRIES
+            }
+            Error::Status { status, .. } => (500..=504).contains(&status.as_u16()),
+            _ => false,
+        };
+        if !retry {
+            return None;
+        }
+        let (min, max) = READ_RETRY_DELAY;
+        let delay = net::exponential_delay(self.attempts, min, max);
+        self.attempts += 1;
+        Some(delay)
+    }
+}
 
 /// Optional parameters of [`ChatClient::messages`].
 #[derive(Debug, Clone, Default)]
@@ -475,13 +521,14 @@ impl<A: Authenticator> ChatClient<A> {
                 .map_err(|_| Error::InvalidLongPollUrl(long_poll_url.to_owned()))?;
             headers.insert("x-ms-query-params", value);
         }
+        // The push loop has its own backoff: a long poll is not retried here.
         let bytes = self
-            .execute(
+            .send_once(
                 "longpoll",
                 Method::GET,
-                base.to_owned(),
+                base,
                 None,
-                headers,
+                &headers,
                 Some(LONG_POLL_TIMEOUT),
             )
             .await?;
@@ -527,7 +574,7 @@ impl<A: Authenticator> ChatClient<A> {
             .await
     }
 
-    /// Sends a request, following regional redirects and retrying twice after a renewed 401.
+    /// Like [`Self::send_once`]; reads failing on 5xx or the network are sent again, mutations never are.
     async fn execute(
         &self,
         endpoint: &'static str,
@@ -535,6 +582,38 @@ impl<A: Authenticator> ChatClient<A> {
         path: String,
         body: Option<Vec<u8>>,
         extra_headers: HeaderMap,
+        timeout: Option<Duration>,
+    ) -> Result<Vec<u8>, Error> {
+        let mut retry = ReadRetry::default();
+        loop {
+            let result = self
+                .send_once(
+                    endpoint,
+                    method.clone(),
+                    &path,
+                    body.as_deref(),
+                    &extra_headers,
+                    timeout,
+                )
+                .await;
+            match result {
+                Err(error) if method == Method::GET => match retry.next(&error) {
+                    Some(delay) => tokio::time::sleep(delay).await,
+                    None => return Err(error),
+                },
+                result => return result,
+            }
+        }
+    }
+
+    /// Sends a request, following regional redirects and retrying twice after a renewed 401.
+    async fn send_once(
+        &self,
+        endpoint: &'static str,
+        method: Method,
+        path: &str,
+        body: Option<&[u8]>,
+        extra_headers: &HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<Vec<u8>, Error> {
         let headers = || {
@@ -552,7 +631,7 @@ impl<A: Authenticator> ChatClient<A> {
             }
             headers
         };
-        let url = || self.url(&path);
+        let url = || self.url(path);
         let follow = |status, headers: &HeaderMap| {
             if status != http::StatusCode::NOT_FOUND || path.starts_with("http") {
                 return Ok(false);
@@ -569,7 +648,7 @@ impl<A: Authenticator> ChatClient<A> {
         };
         let request = net::Exchange::new(Signer::Service(Service::ChatService), method, &url)
             .headers(&headers)
-            .payload(body.as_deref().map_or(Payload::Empty, Payload::Bytes))
+            .payload(body.map_or(Payload::Empty, Payload::Bytes))
             .timeout(timeout)
             .renewals(2)
             .redirects(10, &follow);
@@ -683,5 +762,28 @@ mod regional_tests {
         assert!(regional_base("https://attacker.example/v1/users/ME").is_none());
         assert!(regional_base("http://teams.microsoft.com/api/chatsvc/emea/").is_none());
         assert!(regional_base("https://teams.microsoft.com.attacker.example/").is_none());
+    }
+
+    #[test]
+    fn reads_are_retried_like_the_web_client() {
+        let status = |code: u16| Error::Status {
+            endpoint: "x",
+            status: http::StatusCode::from_u16(code).unwrap(),
+            body: String::new(),
+        };
+        let mut retry = ReadRetry::default();
+        assert_eq!(retry.next(&status(503)), Some(Duration::from_secs(1)));
+        assert_eq!(retry.next(&status(502)), Some(Duration::from_secs(2)));
+        assert_eq!(retry.next(&status(503)), Some(Duration::from_secs(4)));
+        // A fourth 502/503 is over `maxEndpointFallbackCount`.
+        assert_eq!(retry.next(&status(502)), None);
+
+        let mut retry = ReadRetry::default();
+        assert_eq!(retry.next(&status(404)), None);
+        assert_eq!(retry.next(&Error::Media("x")), None);
+        for _ in 0..READ_RETRIES {
+            assert!(retry.next(&status(500)).is_some());
+        }
+        assert_eq!(retry.next(&status(500)), None);
     }
 }

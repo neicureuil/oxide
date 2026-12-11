@@ -1354,6 +1354,110 @@ fn general_channels_and_loaded_channels_survive_partial_startup() {
     app.teams[0].is_archived = true;
     assert!(app.read_only());
 }
+#[test]
+fn a_team_avatar_asks_for_its_group_picture() {
+    let mut app = App::empty();
+    app.teams.push(
+        serde_json::from_value(
+            serde_json::json!({"id":"19:t@thread.tacv2","displayName":"T",
+            "teamSiteInformation":{"groupId":"g1"},"pictureETag":"e1"}),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        app.team_picture_source("19:t@thread.tacv2"),
+        Some(("g1".into(), "e1".into()))
+    );
+    assert_eq!(app.team_picture_source("8:orgid:a"), None);
+}
+#[test]
+fn startup_delta_merges_into_the_lists_and_keeps_its_token() {
+    let mut app = App::empty();
+    let full = workspace(
+        serde_json::from_value(serde_json::json!({
+            "chats":[{"id":"19:a@thread.v2","title":"A"},{"id":"19:b@thread.v2","title":"B"}],
+            "teams":[{"id":"t1","displayName":"T1","channels":[{"id":"c1","displayName":"C1"},{"id":"c2","displayName":"C2"}]},
+                     {"id":"t2","displayName":"T2"}],
+            "metadata":{"syncToken":"first"}
+        }))
+        .unwrap(),
+    );
+    let _ = app.update(Msg::WorkspaceLoaded(0, Ok(full)));
+    assert_eq!(app.csa_sync_token.as_deref(), Some("first"));
+    let delta = Workspace {
+        delta: true,
+        teams_complete: false,
+        ..workspace(
+            serde_json::from_value(serde_json::json!({
+                "chats":[{"id":"19:b@thread.v2","isConversationDeleted":true},{"id":"19:c@thread.v2","title":"C"}],
+                "teams":[{"id":"t2","isDeleted":true}],
+                "channels":[{"id":"c2","parentTeamId":"t1","isDeleted":true},{"id":"c3","parentTeamId":"t1","displayName":"C3"}],
+                "metadata":{"syncToken":"second"}
+            }))
+            .unwrap(),
+        )
+    };
+    let _ = app.update(Msg::WorkspaceLoaded(0, Ok(delta)));
+    let chats: HashSet<&str> = app.chats.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(chats, HashSet::from(["19:a@thread.v2", "19:c@thread.v2"]));
+    assert_eq!(app.teams.len(), 1);
+    let channels: Vec<&str> = app.teams[0]
+        .channels
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    assert!(channels.contains(&"c1") && channels.contains(&"c3") && !channels.contains(&"c2"));
+    assert_eq!(app.csa_sync_token.as_deref(), Some("second"));
+}
+/// CSA can omit a private channel: a full load only adds to the channels of a team already loaded.
+#[test]
+fn merge_teams_keeps_omitted_channels_of_loaded_teams_only() {
+    let load = |channels: serde_json::Value| {
+        workspace(
+            serde_json::from_value(serde_json::json!({
+                "teams":[{"id":"t1","displayName":"T1","channels":channels}]
+            }))
+            .unwrap(),
+        )
+    };
+    let old = merge_teams(
+        &[],
+        &HashSet::new(),
+        &mut load(serde_json::json!([{"id":"c1"},{"id":"private"}])),
+    );
+    let keeps_private = |loaded: &HashSet<String>| {
+        let teams = merge_teams(&old, loaded, &mut load(serde_json::json!([{"id":"c1"}])));
+        teams[0].channels.iter().any(|c| c.id == "private")
+    };
+    assert!(keeps_private(&HashSet::from(["t1".to_owned()])));
+    assert!(!keeps_private(&HashSet::new()));
+}
+/// A complete load replaces the chat list; a delta keeps the chats it omits unless they were removed.
+#[test]
+fn merge_chats_replaces_on_a_full_load_and_merges_a_delta() {
+    let old: Vec<Conversation> = ["19:a@thread.v2", "19:b@thread.v2"]
+        .map(|id| serde_json::from_value(serde_json::json!({ "id": id })).unwrap())
+        .to_vec();
+    let load = || {
+        workspace(
+            serde_json::from_value(serde_json::json!({
+                "chats":[{"id":"19:c@thread.v2","title":"C"},{"id":"19:b@thread.v2","isConversationDeleted":true}]
+            }))
+            .unwrap(),
+        )
+    };
+    let ids =
+        |chats: Vec<Conversation>| -> Vec<String> { chats.into_iter().map(|c| c.id).collect() };
+    assert_eq!(ids(merge_chats(&old, &mut load())), ["19:c@thread.v2"]);
+    let mut delta = Workspace {
+        delta: true,
+        ..load()
+    };
+    assert_eq!(
+        ids(merge_chats(&old, &mut delta)),
+        ["19:c@thread.v2", "19:a@thread.v2"]
+    );
+}
 #[tokio::test]
 async fn demo_reactions_work_on_private_messages_channel_posts_and_replies() {
     let addr = mock::spawn();
@@ -1823,4 +1927,93 @@ async fn apply_until_feed_loaded(h: &mut super::harness::Harness) -> (bool, Task
         };
         return (append, task);
     }
+}
+
+#[test]
+fn horizons_end_with_the_client_id_as_the_web_client_writes_it() {
+    let message = |id: Option<&str>| -> Message {
+        serde_json::from_value(serde_json::json!({ "id": "1", "clientmessageid": id })).unwrap()
+    };
+    assert_eq!(horizon_client_id(Some(&message(Some("42")))), "42");
+    assert_eq!(horizon_client_id(Some(&message(Some("lie_42")))), "42");
+    assert_eq!(horizon_client_id(Some(&message(None))), "0");
+    assert_eq!(horizon_client_id(None), "0");
+}
+#[test]
+fn a_quoted_answer_goes_out_as_the_web_clients_reply_quote() {
+    let mut app = App::empty();
+    *app.selected = Some(selection("alice"));
+    *app.conv.test_messages() = vec![serde_json::from_value(serde_json::json!({
+        "id": "42", "from": "8:orgid:alice", "imdisplayname": "Alice <A>",
+        "originalarrivaltime": "2023-11-14T22:13:20Z", "content": "<p>Le build\npasse ?</p>"
+    }))
+    .unwrap()];
+    let _ = app.update(Msg::Reply("42".into()));
+    let line = tf!("core.view.quote_line", author = "Alice <A>", excerpt = "Le build passe ?");
+    assert_eq!(app.conv.draft(), format!("{line}\n"));
+    assert_eq!(app.conv.cursor(), line.encode_utf16().count() as u32 + 1);
+    let mut html = "<blockquote>Alice : Le build passe ?</blockquote><p>Oui</p>".to_owned();
+    let quoted = app.reply_quote(&mut html);
+    assert_eq!(
+        html,
+        r#"<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="42"><strong itemprop="mri" itemid="8:orgid:alice">Alice &lt;A&gt;</strong><span itemprop="time" itemid="1700000000000"></span><p itemprop="preview">Le build passe ?</p></blockquote><p>Oui</p>"#
+    );
+    assert_eq!(
+        quoted.as_deref(),
+        Some(r#"[{"messageId":"42","sender":"8:orgid:alice","time":"1700000000000"}]"#)
+    );
+    let mut deleted = "<p>Oui</p>".to_owned();
+    assert_eq!(app.reply_quote(&mut deleted), None, "the quote line was removed");
+}
+#[test]
+fn a_quote_line_joins_the_message_lines_and_cuts_it_long() {
+    let app = App::empty();
+    let message = |content: String| -> Message {
+        serde_json::from_value(serde_json::json!({ "id": "1", "from": "8:orgid:bob", "imdisplayname": "Bob", "content": content })).unwrap()
+    };
+    let line = |excerpt: &str| tf!("core.view.quote_line", author = "Bob", excerpt = excerpt);
+    assert_eq!(app.quote_line(&message("<p>one</p><p>two</p>".into())), line("one two"));
+    let long = "x".repeat(200);
+    assert_eq!(app.quote_line(&message(long.clone())), line(&format!("{}…", &long[..160])));
+}
+fn marks_read(task: &Task<Msg>) -> bool {
+    task.0
+        .iter()
+        .any(|job| matches!(job, crate::task::Job::Done(Msg::MarkRead(..))))
+}
+fn activity(seconds_since_input: u64, locked_or_asleep: bool, hidden: bool) -> Msg {
+    Msg::Me(MeMsg::Activity {
+        since_input: Duration::from_secs(seconds_since_input),
+        locked_or_asleep,
+        hidden,
+    })
+}
+/// `enableConsumptionHorizonClientStateCheck`: a chat out of sight stays unread until the user looks again.
+#[tokio::test]
+async fn messages_arriving_out_of_sight_are_read_once_the_window_is_back() {
+    let mut h = super::harness::Harness::demo();
+    h.until("feed", |a| a.selected.is_some() && !a.conv.messages().is_empty() && !a.conv.loading()).await;
+    let selection = h.app.selected.clone().expect("a chat is open");
+    assert!(marks_read(&h.app.handle(Msg::FeedMerged(selection.clone()))));
+    let _ = h.app.update(activity(0, false, true));
+    assert!(!marks_read(&h.app.handle(Msg::FeedMerged(selection.clone()))));
+    assert!(marks_read(&h.app.handle(activity(0, false, false))));
+    let _ = h.app.update(activity(299, false, false));
+    assert!(marks_read(&h.app.handle(Msg::FeedMerged(selection.clone()))));
+    // Idle at the desk is not reading either, but a call keeps the client very active.
+    let _ = h.app.update(activity(0, true, false));
+    assert!(!marks_read(&h.app.handle(Msg::FeedMerged(selection.clone()))));
+    let _ = h.app.update(activity(300, false, false));
+    assert!(!marks_read(&h.app.handle(Msg::FeedMerged(selection.clone()))));
+    let _ = h.app.sync_call_presence(me::CallPresence::InCall);
+    assert!(marks_read(&h.app.handle(Msg::FeedMerged(selection))));
+}
+/// `publishPresenceWithCallState` runs only when the call's state changes.
+#[tokio::test]
+async fn the_endpoint_is_published_again_only_when_the_call_state_changes() {
+    let mut h = super::harness::Harness::demo();
+    h.until("signed in", |a| a.client.is_some()).await;
+    assert!(!h.app.sync_call_presence(me::CallPresence::Presenting).0.is_empty());
+    assert!(h.app.sync_call_presence(me::CallPresence::Presenting).0.is_empty());
+    assert!(!h.app.sync_call_presence(me::CallPresence::None).0.is_empty());
 }

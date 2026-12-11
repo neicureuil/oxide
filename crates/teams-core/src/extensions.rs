@@ -43,6 +43,8 @@ pub struct ExtensionResultView {
 pub struct ExtensionLinkView {
     pub url: String,
     pub title: String,
+    /// A sign-in: the code the page shows once done resumes the invoke (`state`).
+    pub asks_code: bool,
 }
 /// An action command's form.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -105,6 +107,10 @@ pub enum ExtensionsAction {
         inputs: Vec<CardInputValue>,
     },
     CloseForm,
+    /// The code a sign-in page showed: the invoke that asked for it runs again with it.
+    SignInCode {
+        code: String,
+    },
     /// Back to the list of apps.
     Back,
     RemoveCard {
@@ -180,6 +186,8 @@ pub(crate) struct ExtensionsState {
     form: Option<(TaskModule, Option<Card>)>,
     /// Numbers searches, so a slow answer never replaces a newer one.
     seq: u64,
+    /// The last invoke, which a sign-in resumes.
+    last_invoke: Option<(&'static str, Value, Step)>,
     /// Cards waiting in each draft, by draft key.
     pub pending: HashMap<String, Vec<PendingCard>>,
     /// The cards of the message being sent, with their draft key.
@@ -276,7 +284,7 @@ impl App {
                 };
                 state.view.apps_loading = true;
                 state.apps_for = chat.clone();
-                let language = crate::emoji::locale();
+                let language = teams_i18n::locale();
                 Task::perform(
                     async move {
                         client
@@ -325,6 +333,20 @@ impl App {
                 self.extension_search(String::new())
             }
             ExtensionsAction::Search { query } => self.extension_search(query),
+            ExtensionsAction::SignInCode { code } => {
+                let code = code.trim();
+                if code.is_empty() {
+                    return Task::none();
+                }
+                let Some((name, mut value, step)) = self.extensions.last_invoke.clone() else {
+                    return Task::none();
+                };
+                let Some(fields) = value.as_object_mut() else {
+                    return Task::none();
+                };
+                fields.insert("state".into(), json!(code));
+                self.extension_invoke(name, value, step)
+            }
             ExtensionsAction::Pick { index } => {
                 let Some(item) = self.extensions.items.get(index as usize).cloned() else {
                     return Task::none();
@@ -459,6 +481,7 @@ impl App {
             app_id: app.app_id.clone(),
             thread_id,
             display_name: self.display_name.to_string(),
+            sso_resource: app.sso_resource.clone(),
         })
     }
     fn extension_invoke(&mut self, name: &'static str, value: Value, step: Step) -> Task<Msg> {
@@ -472,6 +495,7 @@ impl App {
         }
         let state = &mut *self.extensions;
         state.seq += 1;
+        state.last_invoke = Some((name, value.clone(), step));
         let seq = state.seq;
         match step {
             Step::Query => {
@@ -565,6 +589,7 @@ impl App {
                     } else {
                         title
                     },
+                    asks_code: !config,
                 });
             }
             (_, ExtensionAnswer::Task(task)) => {

@@ -201,7 +201,7 @@ impl App {
                 Task::perform(
                     async move {
                         let r = client
-                            .search_people(&query)
+                            .search_people_for(&query, teams_chat::PeoplePicker::SearchPeopleFilter)
                             .await
                             .map_err(|e| e.to_string());
                         (query, r)
@@ -315,7 +315,7 @@ impl App {
             has_attachment: f.has_attachment,
             mentions: f
                 .mentions_me
-                .then(|| me.rsplit(':').next().unwrap_or_default().to_owned())
+                .then(|| oid(&me).to_owned())
                 .filter(|oid| !oid.is_empty()),
             kind: match f.kind {
                 SearchKind::Everywhere => SearchIn::Everywhere,

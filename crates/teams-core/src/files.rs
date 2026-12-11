@@ -4,8 +4,8 @@ use crate::attachments::Attachment;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use teams_files::{
-    Destination, DriveEntry, FileReference, FilesClient, PersonalSite, ServiceName, Shared,
-    SharedFile, SharedLink, UploadedFile,
+    Destination, DriveEntry, FileReference, FilesClient, Invitee, PersonalSite, ServiceName,
+    Shared, SharedFile, SharedLink, UploadedFile,
 };
 use teams_i18n::{t, tf, tp};
 
@@ -185,12 +185,18 @@ pub(crate) struct InlineImage {
 impl InlineImage {
     /// The `<img>` the web client writes for a pasted image.
     pub(crate) fn tag(&self) -> String {
+        let url = escape_attr(&self.url);
+        let id = escape_attr(self.object_id().unwrap_or_default());
         format!(
-            "<img src=\"{}\" width=\"{}\" height=\"{}\" alt=\"image\" itemscope=\"\" itemtype=\"http://schema.skype.com/AMSImage\">",
-            escape_attr(&self.url),
+            "<img src=\"{url}\" width=\"{}\" height=\"{}\" alt=\"image\" itemscope=\"\" itemtype=\"http://schema.skype.com/AMSImage\" id=\"{id}\" itemid=\"{id}\" href=\"{url}\" target-src=\"{url}\">",
             self.width,
             self.height
         )
+    }
+    /// The AMS object id in `…/v1/objects/{id}/views/…`, listed in the message's `amsreferences`.
+    pub(crate) fn object_id(&self) -> Option<&str> {
+        let (_, rest) = self.url.split_once("/objects/")?;
+        rest.split('/').next().filter(|id| !id.is_empty())
     }
 }
 enum PendingState {
@@ -1149,16 +1155,29 @@ impl App {
             _ => Task::none(),
         }
     }
-    /// A pasted image of the draft, once on AMS.
-    pub(crate) fn inline_image(&self, id: &str) -> Option<&InlineImage> {
+    /// The draft's pasted images already on AMS, with their attachment id.
+    fn draft_images(&self) -> impl Iterator<Item = (&str, &InlineImage)> {
         self.files
             .attachments
-            .get(&self.draft_key())?
-            .iter()
-            .find_map(|p| match &p.state {
-                PendingState::Ready(Uploaded::Image(image)) if p.id == id => Some(image),
+            .get(&self.draft_key())
+            .into_iter()
+            .flatten()
+            .filter_map(|p| match &p.state {
+                PendingState::Ready(Uploaded::Image(image)) => Some((p.id.as_str(), image)),
                 _ => None,
             })
+    }
+    /// A pasted image of the draft, once on AMS.
+    pub(crate) fn inline_image(&self, id: &str) -> Option<&InlineImage> {
+        self.draft_images()
+            .find(|(image_id, _)| *image_id == id)
+            .map(|(_, image)| image)
+    }
+    /// AMS ids of the draft's pasted images, sent as the message's `amsreferences`.
+    pub(crate) fn draft_ams_references(&self) -> Vec<String> {
+        self.draft_images()
+            .filter_map(|(_, image)| image.object_id().map(str::to_owned))
+            .collect()
     }
     pub(crate) fn has_attachments(&self) -> bool {
         self.files
@@ -1184,17 +1203,22 @@ impl App {
             return None;
         }
         let client = self.files_client()?;
-        let recipients: Vec<String> = match selection {
+        let members: Vec<Invitee> = match selection {
             Selection::Chat(id) => self
                 .chat_members(id)
-                .map(|members| {
-                    members
-                        .iter()
-                        .filter(|m| !m.id.eq_ignore_ascii_case(&self.me))
-                        .filter_map(|m| m.id.strip_prefix("8:orgid:").map(str::to_owned))
-                        .collect()
+                .unwrap_or_default()
+                .iter()
+                .filter(|m| !m.id.eq_ignore_ascii_case(&self.me))
+                .map(|m| {
+                    let profile = self.profiles.get(&m.id);
+                    Invitee {
+                        object_id: m.id.strip_prefix("8:orgid:").map(str::to_owned),
+                        email: profile.map(|p| p.email.clone()).unwrap_or_default(),
+                        federated: profile.is_some_and(|p| p.federated),
+                        guest: m.role.as_deref() == Some("Guest") || profile.is_some_and(|p| p.guest),
+                    }
                 })
-                .unwrap_or_default(),
+                .collect(),
             Selection::Channel { .. } => vec![],
         };
         let service = if selection.is_channel() {
@@ -1205,6 +1229,7 @@ impl App {
         Some(async move {
             let mut references = vec![];
             for file in files {
+                let recipients = teams_files::recipients(&members, &file.name);
                 let shared = if service == ServiceName::P2p && !recipients.is_empty() {
                     let site = teams_files::site_root(&file.site_url).map_err(|e| e.to_string())?;
                     client

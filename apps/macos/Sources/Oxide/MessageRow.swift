@@ -107,6 +107,7 @@ struct MessageRow: View {
     /// One VoiceOver element per message: who, when, what, and its reactions.
     private var spokenLabel: String {
         var parts = [message.mine ? L("ui.message_row.you") : message.sender, message.time]
+        if message.edited { parts.append(L("ui.message_row.edited")) }
         if message.importance != .standard { parts.append(ImportanceTag.label(message.importance)) }
         if let subject = message.subject { parts.append(subject) }
         parts.append(message.deleted ? L("ui.message_row.this_message_has_been_deleted") : text)
@@ -156,7 +157,8 @@ struct MessageRow: View {
     }
 
     static func authorLine(_ message: MessageView, bubble: Bool) -> NSAttributedString {
-        let time = NSAttributedString(string: message.time, attributes: [
+        let stamp = message.edited ? "\(message.time) · \(L("ui.message_row.edited"))" : message.time
+        let time = NSAttributedString(string: stamp, attributes: [
             .font: MessageRichText.font(size: 12), .foregroundColor: NSColor(Theme.muted),
         ])
         guard !(message.mine && bubble) else { return time }

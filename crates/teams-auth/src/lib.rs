@@ -5,7 +5,7 @@ pub mod diagnostics;
 mod login;
 pub mod net;
 pub mod web_config;
-pub use login::{LoginAttempt, RefreshTokenStore, TeamsAuthenticator};
+pub use login::{LoginAttempt, RefreshTokenStore, TOKEN_WARMING, TeamsAuthenticator};
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -14,15 +14,13 @@ use http::HeaderMap;
 use teams_i18n::{t, tf};
 use url::Url;
 
-macro_rules! build {
-    () => {
-        "26261.303.5165.1465"
-    };
+/// Build of the Teams web client whose requests are mirrored, until its page has been read.
+const BUILD: &str = "26261.303.5165.1465";
+/// `x-ms-client-version` of every service: `<platformId>/<build>`, the build being the page's `__VERSION__`.
+pub fn client_version() -> String {
+    let build = web_config::build_version();
+    format!("1415/{}", build.as_deref().unwrap_or(BUILD))
 }
-/// Build of the Teams web client whose requests are mirrored (`x-ms-client-version` of most services).
-pub const CLIENT_BUILD: &str = build!();
-/// `<platformId>/<build>` of that client, as calendar, calling and Trouter send it.
-pub const CLIENT_VERSION: &str = concat!("1415/", build!());
 
 /// Backend services the client talks to, keyed like the session's service table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -131,6 +129,9 @@ pub enum AuthError {
     NotSignedIn,
     #[error("{}", tf!("auth.lib.authentication_failed", detail = .0))]
     Failed(String),
+    /// Microsoft could not be reached: worth trying again once the network is back.
+    #[error("{}", tf!("auth.lib.authentication_failed", detail = .0))]
+    Unreachable(String),
 }
 
 /// Base URLs and request credentials per service; implementations own token acquisition and refresh.
@@ -156,6 +157,11 @@ pub trait Authenticator: Send + Sync {
                 t("auth.lib.unsupported_resource").into(),
             ))
         }
+    }
+
+    /// `getAuthToken` of an app's `webApplicationInfo.resource`, for its bot's single sign-on.
+    fn sso_token(&self, _resource: &str) -> impl Future<Output = Result<String, AuthError>> + Send {
+        async { Err(AuthError::Failed(t("auth.lib.unsupported_resource").into())) }
     }
 
     /// After a 401 from [`Self::authorize_resource`]: `true` if the token was renewed and a retry is worth it.

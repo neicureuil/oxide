@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, watch};
 struct Harness {
     fake: FakeTrouter,
     in_call: Arc<teams_realtime::CallFlag>,
+    wake: Arc<tokio::sync::Notify>,
     events: mpsc::UnboundedReceiver<RealtimeEvent>,
     stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
@@ -21,6 +22,16 @@ async fn start(timing: Timing) -> Harness {
 }
 
 async fn start_with(timing: Timing, polling_only: bool) -> Harness {
+    let config = RealtimeConfig::calling("endpoint-1".into(), "session-1".into());
+    start_config(RealtimeConfig { timing, ..config }, polling_only).await
+}
+
+async fn start_messaging(timing: Timing, polling_only: bool) -> Harness {
+    let config = RealtimeConfig::messaging("endpoint-1".into(), "session-1".into());
+    start_config(RealtimeConfig { timing, ..config }, polling_only).await
+}
+
+async fn start_config(config: RealtimeConfig, polling_only: bool) -> Harness {
     let fake = FakeTrouter::start().await;
     fake.polling_only(polling_only);
     let auth = StaticAuthenticator::new()
@@ -30,9 +41,8 @@ async fn start_with(timing: Timing, polling_only: bool) -> Harness {
             HeaderName::from_static("authorization"),
             HeaderValue::from_static("Bearer ic3"),
         );
-    let mut config = RealtimeConfig::calling("endpoint-1".into(), "session-1".into());
-    config.timing = timing;
     let in_call = config.in_call.clone();
+    let wake = config.wake.clone();
     let (tx, events) = mpsc::unbounded_channel();
     let (stop, stopped) = watch::channel(false);
     let task = tokio::spawn(teams_realtime::run(
@@ -46,6 +56,7 @@ async fn start_with(timing: Timing, polling_only: bool) -> Harness {
     Harness {
         fake,
         in_call,
+        wake,
         events,
         stop,
         task,
@@ -62,15 +73,28 @@ fn fast() -> Timing {
     }
 }
 
-fn assert_active(handshake: &str) {
-    let activity = url::form_urlencoded::parse(handshake.as_bytes())
+/// The `userActivity` of a query, if any.
+fn query_activity(query: &str) -> Option<Value> {
+    url::form_urlencoded::parse(query.as_bytes())
         .find(|(key, _)| key == "userActivity")
-        .and_then(|(_, value)| serde_json::from_str::<Value>(&value).ok());
+        .and_then(|(_, value)| serde_json::from_str::<Value>(&value).ok())
+}
+
+/// The activity's correlation vector, after asserting it is active.
+fn active_cv(activity: Option<Value>) -> String {
     assert_eq!(
         activity.as_ref().and_then(|a| a.get("state")),
         Some(&json!("active")),
-        "{handshake} lacks the user activity"
+        "{activity:?} is not an active user activity"
     );
+    activity.unwrap()["cv"].as_str().unwrap().to_owned()
+}
+
+/// `args[0]` of a `user.activity` frame.
+fn frame_activity(frame: &str) -> Option<Value> {
+    let packet = teams_realtime::sio::Packet::decode(frame)?;
+    let (name, args) = packet.event_parts()?;
+    (name == "user.activity").then(|| args[0].clone())
 }
 
 impl Harness {
@@ -142,9 +166,9 @@ async fn connects_registers_and_answers_pushed_requests() {
         h.fake.surl()
     );
     assert_eq!(registration["transports"]["TROUTER"][0]["ttl"], 3600);
-    assert_active(&seen.handshakes[0]);
-    h.frame(|f| f.contains("user.activity") && f.contains("\"active\""))
-        .await;
+    // The web calling stack never reports an activity on its Trouter.
+    assert_eq!(query_activity(&seen.handshakes[0]), None);
+    assert!(seen.frames.iter().all(|f| !f.contains("user.activity")));
 
     let id = h.fake.push(
         "POST",
@@ -202,7 +226,7 @@ async fn reconnects_with_cached_parameters_after_a_disconnect_or_a_lost_ping() {
     assert!(seen.allocations[1].contains("v=v4"));
     assert_eq!(seen.registrations.len(), 2);
 
-    h.fake.ack_pings(false);
+    h.fake.ack_events(false);
     let RealtimeEvent::Disconnected { reason, .. } = h
         .next(|e| matches!(e, RealtimeEvent::Disconnected { .. }))
         .await
@@ -210,7 +234,7 @@ async fn reconnects_with_cached_parameters_after_a_disconnect_or_a_lost_ping() {
         unreachable!()
     };
     assert!(reason.contains("Ping"), "{reason}");
-    h.fake.ack_pings(true);
+    h.fake.ack_events(true);
     h.next(|e| matches!(e, RealtimeEvent::Connected { .. }))
         .await;
     h.stop.send(true).unwrap();
@@ -278,7 +302,7 @@ async fn pings_every_few_seconds_while_a_call_is_active() {
 
 #[tokio::test]
 async fn falls_back_to_xhr_polling_when_websocket_is_not_offered() {
-    let mut h = start_with(Timing::default(), true).await;
+    let mut h = start_messaging(Timing::default(), true).await;
     h.next(|e| matches!(e, RealtimeEvent::Connected { .. }))
         .await;
     h.next(|e| matches!(e, RealtimeEvent::Registered { .. }))
@@ -290,19 +314,20 @@ async fn falls_back_to_xhr_polling_when_websocket_is_not_offered() {
         seen.frames.iter().all(|f| !f.contains("user.activity")),
         "no events over polling"
     );
-    assert_active(&seen.handshakes[0]);
+    active_cv(query_activity(&seen.handshakes[0]));
+    // The opening poll precedes `trouter.connected`; later ones say the session is up.
+    assert!(!seen.poll_queries[0].contains("connected=true"));
 
     // Heartbeats are answered over POST, and pushed requests still arrive and get answered.
     h.fake.send("2::");
     h.frame(|f| f == "2::").await;
-    let id = h
-        .fake
-        .push("POST", "/callAgent/s/c/call/progress/", json!({}), "{}");
+    let id = h.fake.push("POST", "/messaging", json!({}), "{}");
     let RealtimeEvent::Request(request) = h.next(|e| matches!(e, RealtimeEvent::Request(_))).await
     else {
         unreachable!()
     };
-    assert_eq!(request.path, "/callAgent/s/c/call/progress/");
+    assert_eq!(request.path, "/messaging");
+    assert!(h.fake.seen().poll_queries.last().unwrap().contains("connected=true"));
     let answer = h
         .frame(|f| f.starts_with("3:::") && f.contains("\"status\""))
         .await;
@@ -317,4 +342,55 @@ async fn falls_back_to_xhr_polling_when_websocket_is_not_offered() {
         h.fake.seen().frames.iter().any(|f| f.starts_with("0::")),
         "disconnect sent on stop"
     );
+}
+
+#[tokio::test]
+async fn reports_the_activity_twice_with_a_growing_correlation_vector_and_renews_an_unacknowledged_one() {
+    let timing = Timing {
+        user_activity_resend: Duration::from_millis(100),
+        user_activity_timeout: Duration::from_millis(300),
+        // Pings unanswered too would end the connection at the same moment.
+        ping_interval: Duration::from_secs(5),
+        ..fast()
+    };
+    let mut h = start_messaging(timing, false).await;
+    h.next(|e| matches!(e, RealtimeEvent::Registered { .. }))
+        .await;
+    let query = active_cv(query_activity(&h.fake.seen().handshakes[0]));
+    let (base, extension) = query.rsplit_once('.').unwrap();
+    assert_eq!(base.len(), 22, "{query}");
+    assert_eq!(extension, "1");
+    // The second report follows the first's acknowledgement, the vector extended each time.
+    h.frame(|f| frame_activity(f).is_some_and(|a| a["cv"] == format!("{base}.3")))
+        .await;
+    let sent: Vec<String> = h.fake.seen().frames.iter().filter_map(|f| frame_activity(f)).map(|a| a["cv"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(sent, [format!("{base}.2"), format!("{base}.3")]);
+
+    // Without an acknowledgement the connection is renewed, with a new vector.
+    h.fake.ack_events(false);
+    h.fake.send("0::dup");
+    h.next(|e| matches!(e, RealtimeEvent::Connected { .. })).await;
+    let RealtimeEvent::Disconnected { reason, .. } = h
+        .next(|e| matches!(e, RealtimeEvent::Disconnected { .. }))
+        .await
+    else {
+        unreachable!()
+    };
+    assert!(reason.contains("activit"), "{reason}");
+    let renewed = active_cv(query_activity(&h.fake.seen().handshakes[1]));
+    assert!(!renewed.starts_with(base), "{renewed}");
+    h.stop.send(true).unwrap();
+}
+
+#[tokio::test]
+async fn a_wake_up_checks_the_live_socket_at_once() {
+    let mut h = start_messaging(Timing::default(), false).await;
+    h.next(|e| matches!(e, RealtimeEvent::Registered { .. }))
+        .await;
+    assert!(!h.fake.seen().frames.iter().any(|f| f.contains("\"ping\"")));
+    h.wake.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), h.frame(|f| f.contains("\"ping\"")))
+        .await
+        .expect("no ping after the wake-up");
+    h.stop.send(true).unwrap();
 }

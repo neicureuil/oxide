@@ -52,8 +52,8 @@
     "en": "Invalid authentication header."
   },
   "auth.login.invalid_authz_response": {
-    "fr": "Réponse authz invalide.",
-    "en": "Invalid authz response."
+    "fr": "Réponse authz invalide (clés : {keys}).",
+    "en": "Invalid authz response (keys: {keys})."
   },
   "auth.login.invalid_redirect_url": {
     "fr": "URL de retour invalide.",
@@ -102,6 +102,10 @@
   "auth.login.signing_in_again_opened_a_different": {
     "fr": "La reconnexion a ouvert un autre compte Microsoft. Reconnectez-vous.",
     "en": "Signing in again opened a different Microsoft account. Please sign in again."
+  },
+  "auth.login.teams_authz_forbidden": {
+    "fr": "Teams refuse l’accès à ce compte (authz : HTTP 403{code}). Il n’a peut-être pas de licence Teams : contactez votre administrateur.",
+    "en": "Teams refuses access to this account (authz: HTTP 403{code}). It may have no Teams license: contact your administrator."
   },
   "auth.login.teams_authz_http_please_sign_in": {
     "fr": "Teams authz : HTTP {status}. Reconnectez-vous ; un accès Teams peut être requis.",
@@ -231,6 +235,10 @@
     "fr": "Accès à l’appel refusé.",
     "en": "Access to the call was denied."
   },
+  "calling.session.answered_on_another_device_or": {
+    "fr": "Appel pris sur un autre appareil ou par quelqu’un d’autre.",
+    "en": "Answered on another device or by someone else."
+  },
   "calling.session.audio_video_connection_failed": {
     "fr": "Échec de la connexion audio/vidéo.",
     "en": "Audio/video connection failed."
@@ -322,6 +330,10 @@
   "chat.csa.invalid_paging_cursor": {
     "fr": "Curseur de pagination invalide.",
     "en": "Invalid paging cursor."
+  },
+  "chat.csa.invalid_sync_token": {
+    "fr": "Jeton de synchronisation invalide.",
+    "en": "Invalid sync token."
   },
   "chat.csa.profile_picture_is_too_large": {
     "fr": "Photo de profil trop volumineuse.",
@@ -479,6 +491,10 @@
     "fr": "Appel manqué de {actor}",
     "en": "Missed call from {actor}"
   },
+  "core.activity.posted": {
+    "fr": "a publié",
+    "en": "posted"
+  },
   "core.activity.reacted_to_a_message": {
     "fr": "a réagi à un message",
     "en": "reacted to a message"
@@ -507,6 +523,10 @@
     "fr": "a envoyé un message",
     "en": "sent a message"
   },
+  "core.activity.sent_an_urgent_message": {
+    "fr": "a envoyé un message urgent",
+    "en": "sent an urgent message"
+  },
   "core.activity.sent_you_an_urgent_message": {
     "fr": "{actor} vous a envoyé un message urgent",
     "en": "{actor} sent you an urgent message"
@@ -523,9 +543,17 @@
     "fr": "a répondu provisoirement",
     "en": "tentatively accepted"
   },
+  "core.activity.the_notification_could_not_be_deleted": {
+    "fr": "La notification n’a pas pu être supprimée.",
+    "en": "The notification could not be deleted."
+  },
   "core.activity.the_notification_could_not_be_marked": {
     "fr": "La notification n’a pas pu être marquée comme lue. Réessayez.",
     "en": "The notification could not be marked as read. Try again."
+  },
+  "core.activity.the_notification_could_not_be_marked_unread": {
+    "fr": "La notification n’a pas pu être marquée comme non lue. Réessayez.",
+    "en": "The notification could not be marked as unread. Try again."
   },
   "core.activity.updated": {
     "fr": "a mis à jour",
@@ -651,6 +679,14 @@
     "fr": "Appel terminé.",
     "en": "Call ended."
   },
+  "core.attachments.call_ended_after": {
+    "fr": "Appel terminé {duration}",
+    "en": "Call ended {duration}"
+  },
+  "core.attachments.call_missed": {
+    "fr": "Appel manqué",
+    "en": "Missed call"
+  },
   "core.attachments.call_started": {
     "fr": "Appel démarré.",
     "en": "Call started."
@@ -671,9 +707,77 @@
     "fr": "Nom de la conversation modifié.",
     "en": "Conversation renamed."
   },
+  "core.attachments.duration_hours": {
+    "fr": "{n} h",
+    "en": "{n}h"
+  },
+  "core.attachments.duration_minutes": {
+    "fr": "{n} min",
+    "en": "{n}m"
+  },
+  "core.attachments.duration_seconds": {
+    "fr": "{n} s",
+    "en": "{n}s"
+  },
   "core.attachments.history_visibility_changed": {
     "fr": "Visibilité de l’historique modifiée.",
     "en": "History visibility changed."
+  },
+  "core.attachments.meeting_ended_after": {
+    "fr": "La réunion est terminée : {duration}",
+    "en": "Meeting ended: {duration}"
+  },
+  "core.attachments.member_added": {
+    "fr": "{initiator} a ajouté {targets} à la conversation.",
+    "en": "{initiator} added {targets} to the chat."
+  },
+  "core.attachments.member_added_all_history": {
+    "fr": "{initiator} a ajouté {targets} à la conversation et a partagé tout l’historique de la conversation.",
+    "en": "{initiator} added {targets} to the chat and shared all chat history."
+  },
+  "core.attachments.member_added_history_days.one": {
+    "fr": "{initiator} a ajouté {targets} à la conversation et a partagé l’historique des conversations depuis le jour précédent.",
+    "en": "{initiator} added {targets} to the chat and shared chat history from the past day."
+  },
+  "core.attachments.member_added_history_days.other": {
+    "fr": "{initiator} a ajouté {targets} à la conversation et a partagé l’historique des conversations depuis les {n} derniers jours.",
+    "en": "{initiator} added {targets} to the chat and shared chat history from the past {n} days."
+  },
+  "core.attachments.member_joined_many": {
+    "fr": "{people} ont rejoint la conversation.",
+    "en": "{people} joined the conversation."
+  },
+  "core.attachments.member_joined_one": {
+    "fr": "{people} a rejoint la conversation.",
+    "en": "{people} joined the conversation."
+  },
+  "core.attachments.member_left": {
+    "fr": "{person} a quitté la conversation.",
+    "en": "{person} left the chat."
+  },
+  "core.attachments.member_removed": {
+    "fr": "{initiator} a supprimé {targets} de la conversation.",
+    "en": "{initiator} removed {targets} from the chat."
+  },
+  "core.attachments.member_removed_by_system_many": {
+    "fr": "{people} ont été supprimés de la conversation.",
+    "en": "{people} were removed from the chat."
+  },
+  "core.attachments.member_removed_by_system_one": {
+    "fr": "{people} a été supprimé de la conversation.",
+    "en": "{people} was removed from the chat."
+  },
+  "core.attachments.no_access_many": {
+    "fr": "{people} n’ont plus accès à la conversation.",
+    "en": "{people} no longer have access to the chat."
+  },
+  "core.attachments.no_access_one": {
+    "fr": "{people} n’a plus accès à la conversation.",
+    "en": "{people} no longer has access to the chat."
+  },
+  "core.attachments.participant": {
+    "fr": "Participant",
+    "en": "Participant"
   },
   "core.attachments.participants_were_added": {
     "fr": "Des participants ont été ajoutés.",
@@ -686,11 +790,15 @@
   "core.attachments.shared_file": {
     "fr": "Fichier partagé",
     "en": "Shared file"
-  },  "core.attachments.transcript_available": {
+  },
+  "core.attachments.transcript_available": {
     "fr": "Transcription disponible.",
     "en": "Transcript available."
   },
-
+  "core.attachments.two_people": {
+    "fr": "{first} et {second}",
+    "en": "{first} and {second}"
+  },
   "core.calendar.day_month": {
     "fr": "{day} {month}",
     "en": "{month} {day}"
@@ -902,10 +1010,6 @@
   "core.call.invalid_id_to_call_8_orgid": {
     "fr": "Identifiant à appeler invalide (8:orgid:…).",
     "en": "Invalid ID to call (8:orgid:…)."
-  },
-  "core.call.meet_meeting_links_are_not_supported": {
-    "fr": "Les liens de réunion /meet/ ne sont pas encore pris en charge.",
-    "en": "/meet/ meeting links are not supported yet."
   },
   "core.call.meeting": {
     "fr": "Réunion",
@@ -1288,8 +1392,8 @@
     "en": "This app needs to be set up in your browser."
   },
   "core.extensions.needs_sign_in": {
-    "fr": "Connectez-vous à cette application dans votre navigateur, puis réessayez.",
-    "en": "Sign in to this app in your browser, then try again."
+    "fr": "Connectez-vous à cette application dans votre navigateur. Si la page affiche un code, saisissez-le ici ; sinon, réessayez.",
+    "en": "Sign in to this app in your browser. If the page shows a code, enter it here; otherwise, try again."
   },
   "core.extensions.open": {
     "fr": "Ouvrir",
@@ -1595,6 +1699,14 @@
     "fr": "Visibilité non enregistrée : {error}",
     "en": "Visibility not saved: {error}"
   },
+  "core.teams_admin.blocked_word": {
+    "fr": "Le nom ne peut pas contenir {word}.",
+    "en": "The name can't contain {word}."
+  },
+  "core.teams_admin.blocked_words": {
+    "fr": "Le nom contient un mot qui ne peut pas être utilisé.",
+    "en": "The name contains a word that can't be used."
+  },
   "core.teams_admin.channel_created": {
     "fr": "Canal créé.",
     "en": "Channel created."
@@ -1659,6 +1771,10 @@
     "fr": "Vous avez quitté l’équipe.",
     "en": "You left the team."
   },
+  "core.teams_admin.missing_prefix_suffix": {
+    "fr": "Le préfixe ou le suffixe de l’équipe n’est pas correct, veuillez réessayer.",
+    "en": "The team prefix or suffix is incorrect, please try again."
+  },
   "core.teams_admin.name_required": {
     "fr": "Indiquez un nom.",
     "en": "Enter a name."
@@ -1667,13 +1783,33 @@
     "fr": "Le nom ne peut pas dépasser {max} caractères.",
     "en": "The name can't be longer than {max} characters."
   },
+  "core.teams_admin.name_validation_failed": {
+    "fr": "Un problème est survenu. Retapez le nom et réessayez.",
+    "en": "We ran into a problem. Please retype the name and try again."
+  },
   "core.teams_admin.no_group": {
     "fr": "Teams n’a pas indiqué le groupe de cette équipe. Actualisez puis réessayez.",
     "en": "Teams didn't give this team's group. Refresh and try again."
   },
+  "core.teams_admin.no_label": {
+    "fr": "Aucun",
+    "en": "None"
+  },
+  "core.teams_admin.no_url_in_description": {
+    "fr": "Les liens ne sont pas autorisés dans la description de l’équipe.",
+    "en": "Links are not allowed in the team description."
+  },
   "core.teams_admin.no_url_in_name": {
-    "fr": "Le nom ne peut pas être une adresse web.",
-    "en": "The name can't be a web address."
+    "fr": "Les liens ne sont pas autorisés dans le nom de l’équipe.",
+    "en": "Links are not allowed in the team name."
+  },
+  "core.teams_admin.private_not_allowed": {
+    "fr": "Le critère de diffusion sélectionné n’autorise pas la création d’équipes privées.",
+    "en": "Selected sensitivity does not allow creation of private teams."
+  },
+  "core.teams_admin.public_not_allowed": {
+    "fr": "Le critère de diffusion sélectionné n’autorise pas la création d’équipes publiques.",
+    "en": "Selected sensitivity does not allow creation of public teams."
   },
   "core.teams_admin.team_created": {
     "fr": "Équipe créée.",
@@ -1774,6 +1910,10 @@
   "core.view.you": {
     "fr": "Vous : ",
     "en": "You: "
+  },
+  "core.view.quote_line": {
+    "fr": "{author} : {excerpt}",
+    "en": "{author}: {excerpt}"
   },
   "core.view.you_2": {
     "fr": "Vous",
@@ -1987,6 +2127,10 @@
     "fr": "Allocation Trouter illisible.",
     "en": "Unreadable Trouter allocation."
   },
+  "realtime.trouter.user_activity_not_acknowledged": {
+    "fr": "Trouter n’a pas confirmé l’activité de l’utilisateur.",
+    "en": "Trouter didn't acknowledge the user activity."
+  },
   "realtime.trouter.websocket_connection_timed_out": {
     "fr": "Délai de connexion websocket dépassé.",
     "en": "Websocket connection timed out."
@@ -2019,6 +2163,10 @@
     "fr": "Refusée",
     "en": "Declined"
   },
+  "ui.activity_view.delete": {
+    "fr": "Supprimer",
+    "en": "Delete"
+  },
   "ui.activity_view.earlier_notifications": {
     "fr": "Notifications précédentes",
     "en": "Earlier notifications"
@@ -2034,6 +2182,14 @@
   "ui.activity_view.loading_notifications": {
     "fr": "Chargement des notifications…",
     "en": "Loading notifications…"
+  },
+  "ui.activity_view.mark_as_read": {
+    "fr": "Marquer comme lu",
+    "en": "Mark as read"
+  },
+  "ui.activity_view.mark_as_unread": {
+    "fr": "Marquer comme non lu",
+    "en": "Mark as unread"
   },
   "ui.activity_view.meeting_details_aren_t_available": {
     "fr": "Les détails de la réunion ne sont pas disponibles.",
@@ -2438,6 +2594,10 @@
   "ui.calendar_screen.meeting_canceled": {
     "fr": "Réunion annulée",
     "en": "Meeting canceled"
+  },
+  "ui.calendar_screen.message_optional": {
+    "fr": "Message (facultatif)",
+    "en": "Message (optional)"
   },
   "ui.calendar_screen.month": {
     "fr": "Mois",
@@ -4283,6 +4443,14 @@
     "fr": "via {app}",
     "en": "via {app}"
   },
+  "ui.extensions.sign_in_code": {
+    "fr": "Code de connexion",
+    "en": "Sign-in code"
+  },
+  "ui.extensions.continue": {
+    "fr": "Continuer",
+    "en": "Continue"
+  },
   "ui.extensions.remove_card": {
     "fr": "Retirer la carte",
     "en": "Remove card"
@@ -4462,6 +4630,10 @@
   "ui.message_row.edit_message": {
     "fr": "Modifier le message",
     "en": "Edit message"
+  },
+  "ui.message_row.edited": {
+    "fr": "Modifié",
+    "en": "Edited"
   },
   "ui.message_row.enlarge_image": {
     "fr": "Agrandir l’image",
@@ -4643,10 +4815,6 @@
     "fr": "Une discussion coupée n’affiche plus de bannière, sauf pour les mentions et les messages urgents.",
     "en": "A muted chat no longer shows banners, except for mentions and urgent messages."
   },
-  "ui.notification_settings_view.a_preset_rewrites_every_row_below": {
-    "fr": "Un préréglage réécrit toutes les lignes ci-dessous ; modifier une ligne passe en « Personnalisé ».",
-    "en": "A preset rewrites every row below; changing a row switches to “Custom”."
-  },
   "ui.notification_settings_view.all_activity": {
     "fr": "Toute l’activité",
     "en": "All activity"
@@ -4690,6 +4858,10 @@
   "ui.notification_settings_view.cancel": {
     "fr": "Annuler",
     "en": "Cancel"
+  },
+  "ui.notification_settings_view.changing_a_team_row_switches_to_custom": {
+    "fr": "Modifier une ligne d’équipes et de canaux passe le préréglage en « Personnalisé ».",
+    "en": "Changing a teams and channels row switches the preset to “Custom”."
   },
   "ui.notification_settings_view.channel_mentions": {
     "fr": "Mentions du canal",
@@ -5671,14 +5843,6 @@
     "fr": "Faites défiler vers le haut pour charger les publications précédentes",
     "en": "Scroll up to load earlier posts"
   },
-  "ui.store.text": {
-    "fr": "{author} : {excerpt}",
-    "en": "{author}: {excerpt}"
-  },
-  "ui.store.you": {
-    "fr": "Vous",
-    "en": "You"
-  },
   "ui.teams_admin.add_channel": {
     "fr": "Ajouter un canal",
     "en": "Add channel"
@@ -5690,6 +5854,10 @@
   "ui.teams_admin.channel_type": {
     "fr": "Type de canal",
     "en": "Channel type"
+  },
+  "ui.teams_admin.classification": {
+    "fr": "Classification",
+    "en": "Classification"
   },
   "ui.teams_admin.code_explanation": {
     "fr": "Partagez ce code : il permet de rejoindre l’équipe directement.",
@@ -5763,6 +5931,10 @@
     "fr": "Plus d’équipes",
     "en": "More teams"
   },
+  "ui.teams_admin.naming_policy": {
+    "fr": "Votre organisation a défini des stratégies de noms. Le nom de votre équipe aura l’apparence suivante.",
+    "en": "Your org has some naming policies. Here's how your team name will look."
+  },
   "ui.teams_admin.new_channel_in": {
     "fr": "Nouveau canal dans « {team} »",
     "en": "New channel in “{team}”"
@@ -5803,6 +5975,10 @@
     "fr": "Seuls les propriétaires peuvent ajouter des membres.",
     "en": "Only owners can add members."
   },
+  "ui.teams_admin.private_only": {
+    "fr": "Les équipes présentant ce niveau de confidentialité doivent être privées.",
+    "en": "Teams with this sensitivity must be private."
+  },
   "ui.teams_admin.public": {
     "fr": "Publique",
     "en": "Public"
@@ -5810,6 +5986,10 @@
   "ui.teams_admin.public_explanation": {
     "fr": "Tout le monde dans l’organisation peut la rejoindre.",
     "en": "Anyone in your org can join."
+  },
+  "ui.teams_admin.public_only": {
+    "fr": "Les équipes présentant ce niveau de confidentialité doivent être publiques.",
+    "en": "Teams with this sensitivity must be public."
   },
   "ui.teams_admin.request_sent": {
     "fr": "Demande envoyée",
@@ -5827,6 +6007,10 @@
     "fr": "Rechercher des équipes",
     "en": "Search teams"
   },
+  "ui.teams_admin.sensitivity_label": {
+    "fr": "Étiquette de confidentialité",
+    "en": "Sensitivity label"
+  },
   "ui.teams_admin.show_for_everyone": {
     "fr": "Afficher ce canal dans la liste de tous les membres",
     "en": "Show this channel in everyone's list"
@@ -5834,6 +6018,10 @@
   "ui.teams_admin.standard_channel": {
     "fr": "Standard : accessible à tous les membres de l’équipe",
     "en": "Standard: everyone on the team has access"
+  },
+  "ui.teams_admin.sub_label": {
+    "fr": "Sous-étiquette de confidentialité",
+    "en": "Sensitivity sublabel"
   },
   "ui.teams_admin.team_code": {
     "fr": "Code de l’équipe",

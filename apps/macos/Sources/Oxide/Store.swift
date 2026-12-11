@@ -17,6 +17,7 @@ final class Store {
     @ObservationIgnored let incomingAlert = IncomingCallAlert()
     @ObservationIgnored let ringback = OutgoingRingback()
     @ObservationIgnored private let network = NetworkWatcher()
+    @ObservationIgnored private let idle = IdleTracker()
     /// False while no network path is usable: a banner says so.
     private(set) var online = true
     /// The app's store, for the app delegate (quitting during a call).
@@ -115,6 +116,11 @@ final class Store {
             if online && self.signedIn { self.send(.refresh) }
         }
         network.start()
+        // Presence and read receipts follow the user at the desk; banners still follow the front window.
+        idle.onCheck = { [weak self] quiet, locked, hidden in
+            self?.core?.setUserActivity(secondsSinceInput: quiet, lockedOrAsleep: locked, hidden: hidden)
+        }
+        idle.start()
         media.onEvent = { [weak self] event in
             switch event {
             case .localDescription(let callId, let sdp):
@@ -161,26 +167,10 @@ final class Store {
         send(.navigate(nav: .settings))
     }
 
-    /// Answers a chat message: a quote of it opens the draft, then the composer takes the focus.
-    func quote(_ message: MessageView) {
-        let words = message.runs.map(\.text).joined()
-            .split(whereSeparator: \.isNewline).joined(separator: " ")
-        let excerpt = words.count > 160 ? words.prefix(160) + "…" : words
-        let author = message.mine ? L("ui.store.you") : message.sender
-        let line = L("ui.store.text", ["author": author, "excerpt": excerpt])
-        Self.replyEdits(quoting: line).forEach(send)
+    /// Answers a chat message: the core opens the draft with a quote of it, then the composer takes the focus.
+    func reply(_ message: MessageView) {
+        send(.reply(id: message.id))
         focusComposer()
-    }
-    /// The draft edits opening a reply: the quoted line, then a plain line break, which the core's caret ends after,
-    /// where the answer is typed.
-    static func replyEdits(quoting line: String) -> [Action] {
-        var quote = ComposerText.empty
-        quote.block = .quote
-        return [
-            .replaceDraft(start: 0, length: 0, text: line, mention: nil, emoji: nil, style: quote),
-            .replaceDraft(start: UInt32((line as NSString).length), length: 0, text: "\n", mention: nil, emoji: nil,
-                          style: ComposerText.empty),
-        ]
     }
     func focusComposer() {
         // Kept for a composer that appears afterwards, such as the thread's.
@@ -206,7 +196,7 @@ final class Store {
         }
         guard ordered.indices.contains(next) else { return }
         if shell?.nav != .chat { send(.navigate(nav: .chat)) }
-        send(.select(target: Target(team: nil, id: ordered[next].id)))
+        send(.select(target: Target(team: ordered[next].team, id: ordered[next].id)))
     }
 
     /// My latest message that can still be edited in the visible feed, for ↑ in an empty composer.

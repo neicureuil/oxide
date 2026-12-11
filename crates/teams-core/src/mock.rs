@@ -57,6 +57,7 @@ fn router(db: Db) -> Router {
             get(list_messages).post(post_message),
         )
         .route("/api/v3/teams/users/me", get(startup))
+        .route("/api/v3/teams/users/me/updates", get(startup))
         .route(
             "/api/v1/teams/users/me/teams",
             get(|headers: HeaderMap| async move {

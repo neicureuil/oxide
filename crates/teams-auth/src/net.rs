@@ -4,7 +4,7 @@ use std::hash::Hash;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use http::{HeaderMap, Method, StatusCode};
+use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use serde_json::Value;
 use url::Url;
 
@@ -14,6 +14,8 @@ use crate::{AuthError, Authenticator, Service};
 
 /// Timeout of a request that does not set its own.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(45);
+/// Sent with every request, as the web client runs in a browser; Teams sends other browsers to an "unsupported browser" page.
+pub const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 
 /// One client per tokio runtime, since pooled connections die with their runtime; never follows redirects, which would leak Teams' secret headers.
 pub fn client() -> reqwest::Client {
@@ -29,6 +31,7 @@ pub fn client() -> reqwest::Client {
             reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(DEFAULT_TIMEOUT)
+                .user_agent(USER_AGENT)
                 .build()
                 .expect("HTTP client initialization")
         })
@@ -55,6 +58,17 @@ pub enum HttpError {
     Uncertain,
 }
 
+/// `x-ms-client-type` and `x-ms-client-version` of the web client's service calls.
+pub fn insert_web_client_headers(headers: &mut HeaderMap) {
+    headers.insert("x-ms-client-type", HeaderValue::from_static("web"));
+    headers.insert("x-ms-client-version", client_version_header());
+}
+
+/// [`crate::client_version`] as a header value.
+pub fn client_version_header() -> HeaderValue {
+    HeaderValue::from_str(&crate::client_version()).unwrap()
+}
+
 /// Seconds requested by a `Retry-After` header, as delta-seconds or HTTP date.
 pub fn retry_after(headers: &HeaderMap) -> Option<u64> {
     let value = headers.get("retry-after")?.to_str().ok()?.trim();
@@ -63,6 +77,11 @@ pub fn retry_after(headers: &HeaderMap) -> Option<u64> {
             .ok()
             .map(|date| (date.timestamp() - chrono::Utc::now().timestamp()).max(1) as u64)
     })
+}
+
+/// Delay before retry number `attempt` (from 0) of the web client's exponential policies: `min × 2^attempt`, at most `max`.
+pub fn exponential_delay(attempt: u32, min: Duration, max: Duration) -> Duration {
+    min.saturating_mul(2u32.saturating_pow(attempt)).min(max)
 }
 
 /// Shared "do not call before" deadlines, one per key (service, host…).
@@ -445,6 +464,15 @@ mod tests {
         assert!((59..=60).contains(&retry_after(&headers).unwrap()));
         headers.insert("retry-after", HeaderValue::from_static("invalid"));
         assert_eq!(retry_after(&headers), None);
+    }
+
+    #[test]
+    fn exponential_delays_double_up_to_their_cap() {
+        let delay = |n| exponential_delay(n, Duration::from_secs(1), Duration::from_secs(30));
+        assert_eq!(delay(0), Duration::from_secs(1));
+        assert_eq!(delay(2), Duration::from_secs(4));
+        assert_eq!(delay(5), Duration::from_secs(30));
+        assert_eq!(delay(40), Duration::from_secs(30));
     }
 
     #[test]

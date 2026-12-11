@@ -9,6 +9,17 @@ use teams_auth::{Authenticator, Service};
 use url::Url;
 
 impl<A: Authenticator> ChatClient<A> {
+    /// A service's raw answer, for `teams-probe` to study its shape.
+    pub async fn inspect(
+        &self,
+        service: Service,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, Error> {
+        self.service_json(service, "inspect", method, path, body, HeaderMap::new())
+            .await
+    }
     /// A service's JSON answer; a paging cursor sent as `x-ms-continuation` lands in `continuationToken`.
     pub(crate) async fn service_json<T: DeserializeOwned>(
         &self,
@@ -71,12 +82,11 @@ impl<A: Authenticator> ChatClient<A> {
                     HeaderValue::from_static("redirectAs404"),
                 );
             }
+            // Common headers of the web client's service calls.
+            if matches!(service, Service::Csa | Service::MiddleTier) {
+                teams_auth::net::insert_web_client_headers(&mut headers);
+            }
             if service == Service::Csa {
-                headers.insert("x-ms-client-type", HeaderValue::from_static("web"));
-                headers.insert(
-                    "x-ms-client-version",
-                    HeaderValue::from_static(teams_auth::CLIENT_BUILD),
-                );
                 headers.insert("x-ms-user-type", HeaderValue::from_static("real-user"));
                 headers.insert("x-ringoverride", HeaderValue::from_static(""));
             }

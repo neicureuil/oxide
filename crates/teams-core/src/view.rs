@@ -7,6 +7,7 @@ use super::files::{BrowserView, PendingFileView, SharedFilter};
 use super::*;
 use crate::attachments::Attachment;
 use serde_json::Value;
+use std::cmp::Reverse;
 use std::hash::{Hash, Hasher};
 use teams_i18n::{t, tf};
 
@@ -155,6 +156,8 @@ impl AvatarShape {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct ChatRow {
     pub id: String,
+    /// A favorite channel listed with the chats: its team, which selecting it needs.
+    pub team: Option<String>,
     pub title: String,
     pub preview: String,
     pub time: String,
@@ -424,6 +427,8 @@ pub struct MessageView {
     /// Marked Important or Urgent by its sender.
     pub importance: super::conversation::Importance,
     pub deleted: bool,
+    /// Shown as « Modifié » beside its time.
+    pub edited: bool,
     pub editing: bool,
     /// The body as flat text runs: for copy and height estimates.
     pub runs: Vec<RunView>,
@@ -1034,6 +1039,8 @@ fn message_text(runs: &[html::Run]) -> String {
     runs.iter().map(|r| r.text.as_str()).collect()
 }
 
+/// Where a row of the chat list goes: favorites, their order, then the newest.
+type ListPlace = (Reverse<bool>, usize, Reverse<Option<i64>>);
 impl App {
     fn shell(&self) -> Shell {
         Shell {
@@ -1067,11 +1074,11 @@ impl App {
                 .chain(self.participants_notice.iter())
                 .cloned()
                 .collect(),
-            // A hidden chat is out of the list, so it cannot be read: counting it left a ghost in the badge.
+            // A hidden chat is out of the list, so it cannot be read: counting it left a ghost in the badge; muted chats are not counted either.
             unread: self
                 .chats
                 .iter()
-                .filter(|c| c.is_unread() && !self.is_hidden(c))
+                .filter(|c| c.is_unread() && !self.is_hidden(c) && !self.chat_muted(&c.id))
                 .count() as u32,
             activity_unread: self.activity_unread_count(),
             teams_unread: self.teams.iter().any(|t| self.team_unread(t)),
@@ -1108,7 +1115,7 @@ impl App {
         }
     }
     pub(crate) fn sidebar(&self) -> Sidebar {
-        let mut chats: Vec<_> = self
+        let chats: Vec<_> = self
             .chats
             .iter()
             .filter(|c| {
@@ -1122,14 +1129,17 @@ impl App {
                 shown && filter && matches_search(&chat_title(c, &self.me), &self.search)
             })
             .collect();
-        // The key parses dates: compute it once per chat, not once per comparison.
-        chats.sort_by_cached_key(|c| {
-            (
-                std::cmp::Reverse(self.is_favorite(c)),
-                std::cmp::Reverse(conversations::last_message_time(c)),
-            )
-        });
-        let chats = chats.into_iter().map(|c| self.chat_row(c)).collect();
+        // The key parses dates: compute it once per row, not once per comparison.
+        let mut rows: Vec<_> = chats
+            .into_iter()
+            .map(|c| {
+                let key = self.list_place(&c.id, self.is_favorite(c), conversations::last_message_time(c));
+                (key, self.chat_row(c))
+            })
+            .chain(self.favorite_channel_rows())
+            .collect();
+        rows.sort_by_key(|(key, _)| *key);
+        let chats = rows.into_iter().map(|(_, row)| row).collect();
         let (teams, team_controls) = self.team_list_rows();
         Sidebar {
             // Only the Activity screen lists them; elsewhere they would be rebuilt for nothing.
@@ -1154,13 +1164,62 @@ impl App {
             .as_ref()
             .map_or_else(|| is_pinned(c), |ids| ids.contains(&c.id))
     }
+    /// Favorites first, in the order the user gave them unless their folder sorts by date, then the latest.
+    fn list_place(&self, id: &str, favorite: bool, time: Option<i64>) -> ListPlace {
+        let place = (favorite && !self.favorites_by_date)
+            .then(|| self.favorite_order.iter().position(|p| p == id))
+            .flatten()
+            .unwrap_or(usize::MAX);
+        (Reverse(favorite), place, Reverse(time))
+    }
+    /// Channels in the Favorites folder, listed with the chats as the web client's chat list does.
+    fn favorite_channel_rows(&self) -> Vec<(ListPlace, ChatRow)> {
+        let Some(favorites) = self.favorites.as_ref() else {
+            return vec![];
+        };
+        self.teams
+            .iter()
+            .flat_map(|team| team.channels.iter().map(move |channel| (team, channel)))
+            .filter(|(_, channel)| favorites.contains(&channel.id) && !channel.is_deleted)
+            .filter(|(_, channel)| matches_search(&channel.display_name, &self.search))
+            .filter_map(|(team, channel)| {
+                let unread = channel.is_unread(&self.me);
+                let shown = match *self.filter {
+                    Filter::Unread => unread,
+                    Filter::Meetings => false,
+                    Filter::All => true,
+                };
+                if !shown {
+                    return None;
+                }
+                let last = channel.last_message();
+                let row = ChatRow {
+                    id: channel.id.clone(),
+                    team: Some(team.id.clone()),
+                    title: channel.display_name.clone(),
+                    preview: team.display_name.clone(),
+                    time: last.as_ref().and_then(sent_at).map(short_time).unwrap_or_default(),
+                    unread,
+                    pinned: true,
+                    hidden: false,
+                    can_leave: false,
+                    avatar_shape: AvatarShape::Square,
+                    selected: matches!(&*self.selected, Some(Selection::Channel { channel: c, .. }) if c == &channel.id),
+                    muted: self.channel_muted(&channel.id),
+                    presence: None,
+                };
+                let time = last.as_ref().and_then(conversations::message_time);
+                Some((self.list_place(&channel.id, true, time), row))
+            })
+            .collect()
+    }
     fn chat_row(&self, c: &Conversation) -> ChatRow {
         let preview = c
             .last_message
             .as_ref()
             .map(|m| {
                 // Calls and roster changes carry XML: their sentence, not the ids in it.
-                if let Some(summary) = crate::attachments::system_summary(m) {
+                if let Some(summary) = self.system_text(m, c.is_meeting()) {
                     return summary;
                 }
                 format!(
@@ -1182,6 +1241,7 @@ impl App {
             .unwrap_or_default();
         ChatRow {
             id: c.id.clone(),
+            team: None,
             title: chat_title(c, &self.me),
             preview: truncate(&preview, 120),
             time,
@@ -1238,11 +1298,35 @@ impl App {
             names
         })
     }
+    /// A call or roster event of the open conversation as its italic sentence, which the cached rendering cannot name.
+    fn system_runs(&self, m: &Message) -> Option<(Vec<html::Run>, Vec<html::Block>)> {
+        let meeting = m.messagetype == "Event/Call"
+            && matches!(self.selected.as_ref(), Some(Selection::Chat(id))
+                if self.chats.iter().any(|c| &c.id == id && c.is_meeting()));
+        let run = crate::attachments::system_run(self.system_text(m, meeting)?);
+        Some((vec![run.clone()], vec![html::Block::Text { runs: vec![run] }]))
+    }
+    /// The sentence of a call or roster event, naming its people.
+    pub(crate) fn system_text(&self, m: &Message, meeting: bool) -> Option<String> {
+        let name = |mri: &str, friendly: Option<&str>| match friendly {
+            Some(carried) if !mri.eq_ignore_ascii_case(&self.me) => {
+                self.known_name(mri).unwrap_or_else(|| carried.to_owned())
+            }
+            _ => self.person_name(mri),
+        };
+        let ctx = crate::attachments::Context {
+            me: &self.me,
+            meeting,
+            name: &name,
+        };
+        crate::attachments::system_summary(m, &ctx)
+    }
     fn person_name(&self, mri: &str) -> String {
         if mri.eq_ignore_ascii_case(&self.me) {
             return t("core.view.you_2").into();
         }
-        self.known_name(mri).unwrap_or_else(|| "Participant".into())
+        self.known_name(mri)
+            .unwrap_or_else(|| t("core.attachments.participant").into())
     }
     /// An incoming webhook or Office 365 connector (`28:integration:<id>`), named from its channel's `connectorProfiles`.
     fn connector_name(&self, mri: &str) -> Option<String> {
@@ -1286,12 +1370,34 @@ impl App {
                 }
             })
     }
+    /// « Author : excerpt », the line quoting `m` at the top of an answer's draft.
+    pub(crate) fn quote_line(&self, m: &Message) -> String {
+        let rendered = self.conv.rendered().get(m);
+        let system = self.system_runs(m);
+        let runs = system.as_ref().map_or(&rendered.runs, |(runs, _)| runs);
+        let words = message_text(runs)
+            .split(['\n', '\r'])
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let author = if m.sender_mri() == *self.me {
+            t("core.view.you_2").to_owned()
+        } else {
+            self.sender_name(m)
+        };
+        tf!("core.view.quote_line", author = author, excerpt = truncate(&words, 160))
+    }
     pub(crate) fn message_view(&self, m: &Message) -> MessageView {
         let mine = m.sender_mri() == *self.me;
         let sender = self.sender_name(m);
         let stamp = sent_at(m);
         let deleted = m.is_deleted();
         let rendered = self.conv.rendered().get(m);
+        let system = self.system_runs(m);
+        let (runs, blocks) = match &system {
+            Some((runs, blocks)) => (runs, blocks),
+            None => (&rendered.runs, &rendered.blocks),
+        };
         let pending = self.reacting_to(&m.id);
         let read_only = self.read_only();
         let can_react = !pending && !read_only && self.conv.reactions_ready();
@@ -1360,16 +1466,13 @@ impl App {
                 super::conversation::Importance::of(m)
             },
             deleted,
+            edited: !deleted && m.is_edited(),
             editing: self.conv.editing() == Some(&m.id),
-            runs: if deleted {
-                vec![]
-            } else {
-                run_views(&rendered.runs)
-            },
+            runs: if deleted { vec![] } else { run_views(runs) },
             blocks: if deleted {
                 vec![]
             } else {
-                self.message_blocks(m, &rendered.blocks)
+                self.message_blocks(m, blocks)
             },
             images,
             files: if deleted {
@@ -1632,7 +1735,7 @@ impl App {
                     c.members
                         .iter()
                         .filter(|m| m.id != *self.me)
-                        .map(|m| m.display_name().unwrap_or("Participant"))
+                        .map(|m| m.display_name().unwrap_or(t("core.attachments.participant")))
                         .collect::<Vec<_>>()
                         .join(", ")
                 })
@@ -1998,6 +2101,7 @@ mod sidebar_tests {
             Msg::RichDraftChanged(..) => "RichDraftChanged",
             Msg::ReplaceDraft { .. } => "ReplaceDraft",
             Msg::Edit(_) => "Edit",
+            Msg::Reply(_) => "Reply",
             Msg::CancelEdit => "CancelEdit",
             Msg::SaveEdit => "SaveEdit",
             Msg::EditSaved { .. } => "EditSaved",
@@ -2019,6 +2123,7 @@ mod sidebar_tests {
             Msg::ReadMarked(..) => "ReadMarked",
             Msg::ProfilesLoaded(..) => "ProfilesLoaded",
             Msg::PresenceLoaded(..) => "PresenceLoaded",
+            Msg::PresenceSubscribed { .. } => "PresenceSubscribed",
             Msg::Me(_) => "Me",
             Msg::ChatAdmin(_) => "ChatAdmin",
             Msg::TeamsAdmin(_) => "TeamsAdmin",
@@ -2195,6 +2300,7 @@ mod sidebar_tests {
             }
             .into(),
             C::ReactionReady.into(),
+            Msg::Reply("m1".into()),
             Msg::Edit("m2".into()),
             Msg::DraftChanged("modifié".into()),
             Msg::CancelEdit,
@@ -2337,8 +2443,15 @@ mod sidebar_tests {
             Msg::Activity(ActivityMsg::Open("n1".into())),
             Msg::Activity(ActivityMsg::Shown),
             Msg::Activity(ActivityMsg::More),
-            Msg::Activity(ActivityMsg::ReadMarked(g, "n1".into(), Err("x".into()))),
-            Msg::Activity(ActivityMsg::BookmarkLoaded(g, Some(0))),
+            Msg::Activity(ActivityMsg::ReadMarked(
+                g,
+                vec!["n1".into()],
+                true,
+                Err("x".into()),
+            )),
+            Msg::Activity(ActivityMsg::BookmarkLoaded(g, Some(0), None)),
+            Msg::Activity(ActivityMsg::HorizonSaved(g, None, Err("x".into()))),
+            Msg::Activity(ActivityMsg::SetRead("n1".into(), false)),
             Msg::Activity(ActivityMsg::MeetingFound(g, "n1".into(), Ok(None))),
             Msg::SetFilter(Filter::Unread),
             Msg::Navigate(Nav::Calendar),
@@ -2509,6 +2622,7 @@ mod sidebar_tests {
             "Reacted",
             "ReactionReady",
             "Edit",
+            "Reply",
             "CancelEdit",
             "SaveEdit",
             "EditSaved",
@@ -2901,7 +3015,7 @@ mod sidebar_tests {
             }}))
             .unwrap(),
         ];
-        assert_eq!(app.sidebar().chats[0].preview, "Appel terminé.");
+        assert_eq!(app.sidebar().chats[0].preview, "Appel terminé 42 s");
     }
 
     #[test]
@@ -2923,6 +3037,52 @@ mod sidebar_tests {
         assert!(rows.iter().find(|c| c.id == "favorite").unwrap().pinned);
         assert!(rows.iter().find(|c| c.id == "later").unwrap().pinned);
         assert!(!rows.iter().find(|c| c.id == "legacy").unwrap().pinned);
+    }
+
+    #[test]
+    fn favorites_keep_the_folders_order_unless_it_sorts_by_date() {
+        for (sort, expected) in [("UserDefinedCustomOrder", ["old", "new", "other"]), ("MostRecent", ["new", "old", "other"])] {
+            let startup: Startup = serde_json::from_value(json!({
+                "chats": [],
+                "conversationFolders": {"folderHierarchyVersion": 1, "conversationFolders": [
+                    {"id": "fav", "folderType": "Favorites", "sortType": sort, "conversationFolderItems": [
+                        {"conversationId": "old"}, {"conversationId": "new"}]}]}
+            }))
+            .unwrap();
+            let mut app = App::empty();
+            let _ = app.update(Msg::WorkspaceLoaded(0, Ok(workspace(startup))));
+            *app.chats = vec![
+                chat("other", "2026-10-15T12:00:00Z"),
+                chat("new", "2026-10-15T11:00:00Z"),
+                chat("old", "2026-10-15T09:00:00Z"),
+            ];
+            let order: Vec<String> = app.sidebar().chats.into_iter().map(|c| c.id).collect();
+            assert_eq!(order, expected, "{sort}");
+        }
+    }
+
+    #[test]
+    fn favorite_channels_are_listed_with_the_chats_in_the_folders_order() {
+        let startup: Startup = serde_json::from_value(json!({
+            "chats": [],
+            "teams": [{"id": "team", "displayName": "Équipe", "channels": [
+                {"id": "chan", "displayName": "Annonces"}, {"id": "other", "displayName": "Autre"}]}],
+            "conversationFolders": {"folderHierarchyVersion": 1, "conversationFolders": [
+                {"id": "fav", "folderType": "Favorites", "sortType": "UserDefinedCustomOrder", "conversationFolderItems": [
+                    {"conversationId": "chan"}, {"conversationId": "chat"}]}]}
+        }))
+        .unwrap();
+        let mut app = App::empty();
+        let _ = app.update(Msg::WorkspaceLoaded(0, Ok(workspace(startup))));
+        *app.chats = vec![chat("recent", "2026-10-15T12:00:00Z"), chat("chat", "2026-10-15T11:00:00Z")];
+        let rows = app.sidebar().chats;
+        let order: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(order, ["chan", "chat", "recent"]);
+        assert_eq!(rows[0].team.as_deref(), Some("team"));
+        assert_eq!((rows[0].title.as_str(), rows[0].preview.as_str()), ("Annonces", "Équipe"));
+        assert!(rows[0].pinned && rows[1].team.is_none());
+        *app.filter = Filter::Meetings;
+        assert!(app.sidebar().chats.iter().all(|r| r.team.is_none()));
     }
 
     #[test]

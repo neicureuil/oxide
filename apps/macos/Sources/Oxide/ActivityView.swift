@@ -91,6 +91,12 @@ private struct ActivityRowView: View {
         .background(row.selected ? Theme.accentSoft : hovered ? Theme.input : .clear, in: RoundedRectangle(cornerRadius: 8))
         .animation(Motion.hover, value: hovered)
         .onHover { hovered = $0 }
+        .contextMenu {
+            Button(row.unread ? L("ui.activity_view.mark_as_read") : L("ui.activity_view.mark_as_unread")) {
+                store.send(.setActivityRead(id: row.id, read: row.unread))
+            }
+            Button(L("ui.activity_view.delete"), role: .destructive) { store.send(.deleteActivity(id: row.id)) }
+        }
     }
 }
 
@@ -288,7 +294,7 @@ private struct MeetingDetailPane: View {
     }
 
     private func respond(_ response: String) {
-        store.send(.calendar(action: .respond(response: response, series: false)))
+        store.send(.calendar(action: .respond(response: response, series: false, message: "")))
     }
 
     static func range(_ event: CalendarEventView) -> String {

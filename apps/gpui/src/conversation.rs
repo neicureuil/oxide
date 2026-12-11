@@ -1193,7 +1193,7 @@ pub fn debug_step(
             };
             this.send(Action::Select {
                 target: teams_core::Target {
-                    team: None,
+                    team: chat.team,
                     id: chat.id,
                 },
             });

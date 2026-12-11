@@ -140,6 +140,12 @@ pub fn panel(
             |this, value, _| this.ui.calendar.whole_series = value,
         )));
     }
+    if event.can_respond || event.can_cancel {
+        body = body.child(
+            widgets::text_field(&this.ui.calendar.note, theme, cx)
+                .when(locked, |d| d.opacity(0.45)),
+        );
+    }
     if !event.response.is_empty() {
         body = body.child(div().text_size(px(12.)).child(trf(
             "ui.calendar_screen.your_response",
@@ -204,15 +210,8 @@ pub fn panel(
                     })
                     .when(!locked, |d| {
                         d.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, _| {
-                                let series = this.ui.calendar.whole_series;
-                                send(
-                                    this,
-                                    CalendarAction::Respond {
-                                        response: value.to_owned(),
-                                        series,
-                                    },
-                                );
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                calendar::respond(this, value, cx)
                             }))
                     })
                     .child(icon(glyph, px(12.), fg))

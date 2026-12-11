@@ -73,6 +73,8 @@ pub(crate) mod me;
 pub(crate) mod notifications;
 #[path = "notify_rules.rs"]
 pub(crate) mod notify_rules;
+#[path = "presence_sync.rs"]
+pub(crate) mod presence_sync;
 #[path = "push.rs"]
 pub(crate) mod push;
 #[path = "receipts.rs"]
@@ -215,8 +217,9 @@ pub(crate) struct Workspace {
     chats: Vec<Conversation>,
     favorites: Option<HashSet<String>>,
     favorites_folder: Option<(String, i64)>,
-    /// Pins of the `favorites` user property, in order, when there is no folder.
+    /// Favorites in the user's order, from the folder or the `favorites` user property.
     favorite_order: Vec<String>,
+    favorites_by_date: bool,
     teams: Vec<Team>,
     more_chats: bool,
     teams_complete: bool,
@@ -226,6 +229,14 @@ pub(crate) struct Workspace {
     preferences: Option<serde_json::Value>,
     users: Vec<Person>,
     warning: Option<String>,
+    /// Token of the next delta; none after a load with warnings, so the next one starts clean.
+    sync_token: Option<String>,
+    /// Only what changed since the last load (`startupdelta`), to merge into the lists.
+    delta: bool,
+    /// Chats now hidden, and teams or channels deleted: a delta drops them from the lists.
+    removed: HashSet<String>,
+    /// Channels whose team is not in this load: a delta puts them in the team already listed.
+    loose_channels: Vec<Channel>,
 }
 #[derive(Default)]
 pub(crate) struct NewChat {
@@ -266,8 +277,10 @@ pub(crate) struct App {
     card_states: Tracked<HashMap<(String, u32), CardState>, { feeds::MESSAGES }>,
     /// The CSA "Favorites" folder (id, hierarchy version), where pins go when it exists.
     favorites_folder: Option<(String, i64)>,
-    /// Pinned chats in the order they were pinned, for the `favorites` property.
-    pinned_order: Vec<String>,
+    /// Favorites in the user's order: the folder's items, or the order they were pinned.
+    favorite_order: Vec<String>,
+    /// The Favorites folder is sorted by its latest messages rather than by the user.
+    favorites_by_date: bool,
     /// Chats hidden from this app, with when: they come back with a newer message.
     hidden_chats: Tracked<HashMap<String, i64>, { feeds::SHELL_SIDEBAR }>,
     /// Marked unread by hand: reading the open feed does not mark them read again.
@@ -287,6 +300,10 @@ pub(crate) struct App {
     silent_login: Option<LoginAttempt>,
     /// No new silent attempt before then, after one failed.
     renewal_retry: Option<std::time::Instant>,
+    /// The saved session could not be restored for lack of network: tried again when it comes back.
+    restore_offline: bool,
+    /// Last background renewal check of the tokens.
+    tokens_warmed: Option<std::time::Instant>,
     login_url: Tracked<String, { feeds::SHELL }>,
     callback: Tracked<String, { feeds::SHELL }>,
     signing_in: Tracked<bool, { feeds::SHELL }>,
@@ -327,12 +344,15 @@ pub(crate) struct App {
     presence_asked: Option<std::time::Instant>,
     /// Whom that request asked for: anyone else is asked for at once.
     presence_asked_for: HashSet<String>,
+    presence_subscriptions: presence_sync::PresenceSubscriptions,
     expanded: Tracked<HashSet<String>, { feeds::SIDEBAR }>,
     selected: Tracked<Option<Selection>, { feeds::ALL }>,
     last_chat: Option<String>,
     last_channel: Option<(String, String)>,
     conv: ConversationState,
     chat_cursor: Option<String>,
+    /// CSA `metadata.syncToken`: the next chat and team list load asks only for what changed since.
+    csa_sync_token: Option<String>,
     more_chats: Tracked<bool, { feeds::SHELL_SIDEBAR }>,
     loading_workspace: Tracked<bool, { feeds::SHELL }>,
     ticks: u32,
@@ -439,6 +459,7 @@ pub(crate) enum Msg {
     Send,
     /// Edits one of my messages in the rich draft, the open draft put aside meanwhile.
     Edit(String),
+    Reply(String),
     CancelEdit,
     SaveEdit,
     EditSaved {
@@ -486,6 +507,13 @@ pub(crate) enum Msg {
     /// Found people, or the MRIs that could not be looked up.
     ProfilesLoaded(u64, Result<Vec<Person>, Vec<String>>),
     PresenceLoaded(u64, Result<Vec<Presence>, String>),
+    /// Whom UPS will push the presence of over `uri`; `purge` renewed them all.
+    PresenceSubscribed {
+        generation: u64,
+        uri: String,
+        purge: bool,
+        result: Result<Vec<String>, String>,
+    },
 }
 impl App {
     fn empty() -> Self {
@@ -509,7 +537,8 @@ impl App {
             search_state: Default::default(),
             card_states: Default::default(),
             favorites_folder: None,
-            pinned_order: vec![],
+            favorite_order: vec![],
+            favorites_by_date: false,
             hidden_chats: Default::default(),
             kept_unread: HashSet::new(),
             read_pending: HashMap::new(),
@@ -523,6 +552,8 @@ impl App {
             window_login: None,
             silent_login: None,
             renewal_retry: None,
+            restore_offline: false,
+            tokens_warmed: None,
             login_url: Tracked::new(String::new()),
             callback: Tracked::new(String::new()),
             signing_in: Tracked::new(false),
@@ -553,12 +584,14 @@ impl App {
             presence: Tracked::new(HashMap::new()),
             presence_asked: None,
             presence_asked_for: HashSet::new(),
+            presence_subscriptions: Default::default(),
             expanded: Tracked::new(HashSet::new()),
             selected: Tracked::new(None),
             last_chat: None,
             last_channel: None,
             conv: ConversationState::default(),
             chat_cursor: None,
+            csa_sync_token: None,
             more_chats: Tracked::new(false),
             loading_workspace: Tracked::new(false),
             ticks: 0,
@@ -622,12 +655,23 @@ impl App {
                 app.publish_presence_endpoint(),
             ])
         } else {
-            *app.signing_in = true;
-            let generation = app.generation;
-            Task::perform(session::restore(), move |r| {
-                Msg::SessionRestored(generation, r)
-            })
+            app.restore_session()
         }
+    }
+    fn restore_session(&mut self) -> Task<Msg> {
+        *self.signing_in = true;
+        let generation = self.generation;
+        Task::perform(session::restore(), move |r| {
+            Msg::SessionRestored(generation, r)
+        })
+    }
+    /// Like the web client's `DiscoverRetryPolicy` waiting to be online: a launch without network restores once it is back.
+    pub(crate) fn restore_when_online(&mut self) -> Task<Msg> {
+        if !std::mem::take(&mut self.restore_offline) || self.client.is_some() || *self.signing_in {
+            return Task::none();
+        }
+        *self.error = None;
+        self.restore_session()
     }
     /// Back to a signed-out state keeping device settings; the new generation drops earlier work's results.
     fn reset(&mut self) {
@@ -770,7 +814,8 @@ impl App {
             search_state,
             card_states,
             favorites_folder: _,
-            pinned_order: _,
+            favorite_order: _,
+            favorites_by_date: _,
             hidden_chats,
             kept_unread: _,
             read_pending: _,
@@ -784,6 +829,8 @@ impl App {
             window_login: _,
             silent_login: _,
             renewal_retry: _,
+            restore_offline: _,
+            tokens_warmed: _,
             login_url,
             callback,
             signing_in,
@@ -814,12 +861,14 @@ impl App {
             presence,
             presence_asked: _,
             presence_asked_for: _,
+            presence_subscriptions: _,
             expanded,
             selected,
             last_chat: _,
             last_channel: _,
             conv,
             chat_cursor: _,
+            csa_sync_token: _,
             more_chats,
             loading_workspace,
             ticks: _,
@@ -914,12 +963,14 @@ impl App {
         }
         self.roster_names.take();
         self.calls.in_call.set(self.call_in_progress());
+        let call_presence = self.sync_call_presence(self.call_presence());
         if !self.call_in_progress() && self.notifications.muted_in_call() {
             // "Mute notifications during this meeting" ends with the call.
             self.notifications.end_call();
         }
         Task::batch([
             Task(jobs),
+            call_presence,
             self.refresh_link_preview(),
             self.load_images(),
             self.check_file_sites(),
@@ -980,6 +1031,19 @@ impl App {
         self.renewal_retry = Some(now + RETRY);
         self.renew_silently()
     }
+    /// The web client's `keepTokenActive`: tokens about to expire are renewed in the background, not by the next request.
+    fn warm_tokens(&mut self) -> Task<Msg> {
+        let Some(auth) = self.saved_auth.clone().filter(|_| self.client.is_some()) else {
+            return Task::none();
+        };
+        if self.tokens_warmed.is_some_and(|at| at.elapsed() < teams_auth::TOKEN_WARMING) {
+            return Task::none();
+        }
+        self.tokens_warmed = Some(std::time::Instant::now());
+        Task::subscribe(move |_| async move {
+            let _ = auth.warm().await;
+        })
+    }
     fn silent_returned(&mut self, callback: String) -> Task<Msg> {
         let Some(login) = self.silent_login.take() else {
             return Task::none();
@@ -1026,6 +1090,7 @@ impl App {
         self.channels_loaded.clear();
         self.channel_errors.clear();
         self.members_errors.clear();
+        self.csa_sync_token = None;
         Task::batch([
             self.load_workspace(),
             self.load_feed(false),
@@ -1035,35 +1100,16 @@ impl App {
     /// Periodic refresh; with a live push channel it only redraws the time, and coming to the front reloads the open conversation.
     fn tick(&mut self, foreground: bool) -> Task<Msg> {
         let renewal = self.renew_if_due();
-        let active = self.notifications.active;
         Task::batch([
             renewal,
-            self.presence_heartbeat(active),
-            self.load_presence(),
+            self.warm_tokens(),
+            self.renew_relays(),
+            self.presence_heartbeat(false),
+            self.sync_presence(),
             self.refresh_views(foreground),
             // Rosters that failed are asked again here; people are, after every message.
             self.resolve_chats(),
         ])
-    }
-    /// Polls `getpresence` even with push, as the web client polls what Trouter cannot subscribe.
-    /// People not asked for last time, such as the authors of a chat just opened, are asked for at once.
-    fn load_presence(&mut self) -> Task<Msg> {
-        const EVERY: Duration = Duration::from_secs(120);
-        let Some(client) = self.client.clone() else {
-            return Task::none();
-        };
-        let mris = self.presence_targets();
-        let recent = self.presence_asked.is_some_and(|at| at.elapsed() < EVERY);
-        if mris.is_empty() || recent && mris.iter().all(|m| self.presence_asked_for.contains(m)) {
-            return Task::none();
-        }
-        self.presence_asked = Some(std::time::Instant::now());
-        self.presence_asked_for = mris.iter().cloned().collect();
-        let generation = self.generation;
-        Task::perform(
-            async move { client.presences(&mris).await.map_err(|e| e.to_string()) },
-            move |result| Msg::PresenceLoaded(generation, result),
-        )
     }
     /// The other person of each direct chat, the user (the status menu shows them), and in the open
     /// conversation the authors of its messages and the members of a group chat. Channel rosters
@@ -1090,6 +1136,36 @@ impl App {
         mris.sort();
         mris.dedup();
         mris
+    }
+    /// Marks `selection` read up to its last message, unless the user kept it unread.
+    fn mark_read(&self, selection: Selection) -> Task<Msg> {
+        let last = if selection.is_channel() {
+            // Posts and their loaded replies; ids are arrival times.
+            self.conv
+                .posts()
+                .iter()
+                .flat_map(|p| &p.messages)
+                .max_by_key(|m| m.id.parse::<i64>().unwrap_or(0))
+        } else {
+            self.conv.messages().last()
+        };
+        match last {
+            Some(last) if !self.kept_unread.contains(selection.id()) => {
+                Task::done(Msg::MarkRead(selection, last.id.clone()))
+            }
+            _ => Task::none(),
+        }
+    }
+    /// Back in sight: the open conversation is read, as `useConsumptionHorizon` once the client is active, and an open feed seen.
+    pub(crate) fn back_in_sight(&mut self) -> Task<Msg> {
+        let read = match &*self.selected {
+            Some(selection) => self.mark_read(selection.clone()),
+            None => Task::none(),
+        };
+        if *self.nav == Nav::Activity {
+            return Task::batch([read, self.reset_activity_count()]);
+        }
+        read
     }
     fn refresh_views(&mut self, foreground: bool) -> Task<Msg> {
         // What moves with time: a pause may have ended, a typer timed out, the calendar, calls and loading flags.
@@ -1271,6 +1347,7 @@ impl App {
                 match result {
                     Ok(auth) => {
                         self.generation += 1;
+                        self.csa_sync_token = None;
                         *self.me = auth.user_id().to_owned();
                         *self.display_name = auth.display_name().to_owned();
                         self.saved_auth = Some(auth.clone());
@@ -1354,6 +1431,7 @@ impl App {
                         self.renew_silently()
                     }
                     Err(e) => {
+                        self.restore_offline = e.is_offline();
                         *self.error = Some(e.into());
                         Task::none()
                     }
@@ -1378,6 +1456,7 @@ impl App {
             | Msg::ReadMarked(g, _)
             | Msg::ProfilesLoaded(g, _)
             | Msg::PresenceLoaded(g, _)
+            | Msg::PresenceSubscribed { generation: g, .. }
             | Msg::MyProfileLoaded(g, _)
                 if g != self.generation =>
             {
@@ -1416,7 +1495,7 @@ impl App {
                 *self.nav = nav;
                 if nav == Nav::Activity {
                     *self.new_chat = None;
-                    return self.load_activity(false);
+                    return Task::batch([self.load_activity(false), self.reset_activity_count()]);
                 }
                 if nav == Nav::Calendar {
                     return self.load_calendar(false);
@@ -1501,51 +1580,19 @@ impl App {
             Msg::WorkspaceLoaded(_, result) => {
                 *self.loading_workspace = false;
                 match result {
-                    Ok(workspace) => {
+                    Ok(mut workspace) => {
                         if let Some(preferences) = &workspace.preferences {
                             self.preferences_loaded(preferences);
                             self.receipts_preferences(preferences);
                         }
-                        if workspace.favorites.is_some() {
-                            *self.favorites = workspace.favorites;
-                        }
-                        self.favorites_folder = workspace.favorites_folder;
-                        if !workspace.favorite_order.is_empty() {
-                            self.pinned_order = workspace.favorite_order;
-                        }
-                        *self.notice = workspace.warning;
-                        *self.teams_problem = workspace.teams_problem;
                         Arc::make_mut(&mut self.profiles).extend(
-                            workspace
-                                .users
+                            std::mem::take(&mut workspace.users)
                                 .into_iter()
                                 .filter(|p| !p.mri.is_empty())
                                 .map(|p| (p.mri.clone(), p)),
                         );
-                        let mut chats = workspace.chats;
-                        // Indexed once: hundreds of chats with many members each on large tenants.
-                        let known: HashMap<&str, &Conversation> = self
-                            .chats
-                            .iter()
-                            .rev()
-                            .map(|c| (c.id.as_str(), c))
-                            .collect();
                         let mut by_case = None;
-                        for chat in &mut chats {
-                            if let Some(old) = known.get(chat.id.as_str())
-                                && let Some(message) = &old.last_message
-                                && conversations::message_time(message)
-                                    > chat
-                                        .last_message
-                                        .as_ref()
-                                        .and_then(conversations::message_time)
-                            {
-                                conversations::update_last_message(chat, message);
-                                // Its read state goes with that newer message (unread from a push).
-                                if old.is_read.is_some() {
-                                    chat.is_read = old.is_read;
-                                }
-                            }
+                        for chat in &mut workspace.chats {
                             let changed = self.details.get(&chat.id).is_some_and(|d| {
                                 chat.roster_version
                                     .as_ref()
@@ -1560,40 +1607,29 @@ impl App {
                             }
                             conversations::resolve_names_in(chat, &self.profiles, &mut by_case);
                         }
-                        if workspace.more_chats {
-                            let fresh: HashSet<&str> =
-                                chats.iter().map(|c| c.id.as_str()).collect();
-                            let older: Vec<Conversation> = self
-                                .chats
-                                .iter()
-                                .filter(|old| !fresh.contains(old.id.as_str()))
-                                .cloned()
-                                .collect();
-                            chats.extend(older);
+                        *self.chats = merge_chats(&self.chats, &mut workspace);
+                        *self.teams =
+                            merge_teams(&self.teams, &self.channels_loaded, &mut workspace);
+                        let delta = workspace.delta;
+                        if workspace.favorites.is_some() {
+                            *self.favorites = workspace.favorites;
                         }
-                        *self.chats = chats;
-                        let mut teams = workspace.teams;
-                        if !workspace.teams_complete {
-                            for old in &*self.teams {
-                                if !teams.iter().any(|t| t.id == old.id) {
-                                    teams.push(old.clone());
-                                }
-                            }
+                        if !delta || workspace.favorites_folder.is_some() {
+                            self.favorites_folder = workspace.favorites_folder;
+                            self.favorites_by_date = workspace.favorites_by_date;
                         }
-                        for team in &mut teams {
-                            if self.channels_loaded.contains(&team.id)
-                                && let Some(old) = self.teams.iter().find(|t| t.id == team.id)
-                            {
-                                for channel in &old.channels {
-                                    if !team.channels.iter().any(|c| c.id == channel.id) {
-                                        team.channels.push(channel.clone());
-                                    }
-                                }
-                            }
-                            normalize_team(team);
+                        if !workspace.favorite_order.is_empty() {
+                            self.favorite_order = workspace.favorite_order;
                         }
-                        *self.teams = teams;
-                        *self.more_chats = workspace.more_chats;
+                        if !delta || workspace.sync_token.is_some() {
+                            self.csa_sync_token = workspace.sync_token;
+                        }
+                        // A delta only says what changed: what it leaves out stays as it was.
+                        if !delta {
+                            *self.notice = workspace.warning;
+                            *self.teams_problem = workspace.teams_problem;
+                            *self.more_chats = workspace.more_chats;
+                        }
                         self.initialize_team_list(workspace.team_order);
                         if self.selected.is_none()
                             && let Some(chat) = self.chats.first()
@@ -1820,26 +1856,12 @@ impl App {
                         self.chats[i] = chat;
                     }
                 }
-                let presence = self.load_presence();
-                let last = if selection.is_channel() {
-                    // Posts and their loaded replies; ids are arrival times.
-                    self.conv
-                        .posts()
-                        .iter()
-                        .flat_map(|p| &p.messages)
-                        .max_by_key(|m| m.id.parse::<i64>().unwrap_or(0))
-                } else {
-                    self.conv.messages().last()
-                };
-                if let Some(last) = last
-                    && !self.kept_unread.contains(selection.id())
-                {
-                    return Task::batch([
-                        presence,
-                        Task::done(Msg::MarkRead(selection, last.id.clone())),
-                    ]);
+                let presence = self.sync_presence();
+                // `enableConsumptionHorizonClientStateCheck`: read only while the user can see it.
+                if !self.client_active() {
+                    return presence;
                 }
-                presence
+                Task::batch([presence, self.mark_read(selection)])
             }
             Msg::MoreChats => {
                 if *self.loading_workspace {
@@ -1906,17 +1928,14 @@ impl App {
                 emoji,
                 style,
             } => {
-                let revision = self.conv.draft_rev();
-                let inserted = text.encode_utf16().count() as u32;
-                self.replace_draft(start, length, text, mention, emoji);
-                if self.conv.draft_rev() != revision
-                    && let Some(style) = style
-                {
-                    self.format_inserted(start, inserted, style);
-                }
+                self.replace_draft_styled(start, length, text, mention, emoji, style);
                 Task::none()
             }
             Msg::Edit(id) => self.begin_edit(id),
+            Msg::Reply(id) => {
+                self.reply_to(id);
+                Task::none()
+            }
             Msg::CancelEdit => self.end_edit(),
             Msg::SaveEdit => self.save_edit(),
             Msg::EditSaved {
@@ -1972,6 +1991,7 @@ impl App {
                 } else {
                     self.composer_html()
                 };
+                let quoted = self.reply_quote(&mut html);
                 let cards = self.take_extension_cards();
                 let cards_json = cards.as_ref().map(|(_, list)| {
                     let (markup, json) = extensions::cards_markup(list);
@@ -1985,10 +2005,8 @@ impl App {
                 if let Some(json) = cards_json {
                     message.properties.cards = json;
                 }
-                if let Some(links) = self.draft_links() {
-                    message.properties.links = links;
-                }
-                message.properties.mentions = self.composer_mentions();
+                self.fill_from_draft(&mut message);
+                message.properties.quoted_messages = quoted;
                 message.properties.subject = self.conv.subject().to_owned();
                 message.properties.importance = self.conv.importance().wire().to_owned();
                 Task::perform(
@@ -2049,6 +2067,7 @@ impl App {
                         {
                             self.composer.tokens.remove(&key);
                             self.composer.formats.remove(&key);
+                            self.composer.quotes.remove(&key);
                         }
                         if self.selected.as_ref() == Some(&selection) {
                             return Task::batch([self.load_feed(false), self.load_workspace()]);
@@ -2092,7 +2111,7 @@ impl App {
                 Task::perform(
                     async move {
                         let r = client
-                            .search_people(&query)
+                            .search_people_for(&query, teams_chat::PeoplePicker::NewChat)
                             .await
                             .map_err(|e| e.to_string());
                         (query, r)
@@ -2230,11 +2249,22 @@ impl App {
                 Task::none()
             }
             Msg::MarkRead(selection, id) => {
-                // Banners of a conversation the user has now read are stale.
-                let withdraw = Task::effect(Effect::WithdrawNotifications {
-                    conversation_id: selection.id().to_owned(),
+                // Banners of a conversation the user has now read are stale, and so are its feed items.
+                let withdraw = Task::batch([
+                    Task::effect(Effect::WithdrawNotifications {
+                        conversation_id: selection.id().to_owned(),
+                    }),
+                    self.read_conversation_activities(selection.id()),
+                ]);
+                let read = self.conv.find_message(&id).or_else(|| {
+                    let chat = self.chats.iter().find(|c| c.id == selection.id())?;
+                    chat.last_message.as_ref().filter(|m| m.id == id)
                 });
-                let horizon = format!("{id};{};{id}", chrono::Utc::now().timestamp_millis());
+                let horizon = format!(
+                    "{id};{};{}",
+                    chrono::Utc::now().timestamp_millis(),
+                    horizon_client_id(read)
+                );
                 let mut clear_bookmark = false;
                 if let Selection::Channel { team, channel } = &selection {
                     let me = self.me.clone();
@@ -2332,7 +2362,13 @@ impl App {
                 {
                     return task;
                 }
-                if let Some(mri) = self.avatar_mri(&id) {
+                if let Some((group, etag)) = self.team_picture_source(&id) {
+                    self.avatars
+                        .lock()
+                        .unwrap()
+                        .request_team(id, group, etag, name);
+                    self.mark(Parts::AVATARS);
+                } else if let Some(mri) = self.avatar_mri(&id) {
                     self.avatars.lock().unwrap().request(id, mri, name);
                     self.mark(Parts::AVATARS);
                 }
@@ -2359,21 +2395,13 @@ impl App {
             Msg::PresenceLoaded(_, result) => {
                 // Without presence the chats only show no badge: no banner either.
                 if let Ok(found) = result {
-                    let me = self.me.to_ascii_lowercase();
-                    if let Some(mine) = found.iter().find(|p| p.mri.eq_ignore_ascii_case(&me)) {
-                        let mine = mine.clone();
-                        let _ = self.update_me(MeMsg::Loaded(self.generation, Ok(Some(mine))));
-                    }
-                    let found: HashMap<_, _> = found
-                        .into_iter()
-                        .map(|p| (p.mri.to_ascii_lowercase(), p))
-                        .collect();
-                    if *self.presence != found {
-                        *self.presence = found;
-                    }
+                    self.apply_presences(found, true);
                 }
                 Task::none()
             }
+            Msg::PresenceSubscribed {
+                uri, purge, result, ..
+            } => self.presence_subscribed(uri, purge, result),
             Msg::ProfilesLoaded(_, result) => {
                 // A failed lookup only leaves the generic name until it is asked again; it is not worth a banner.
                 let people = match result {
@@ -2609,9 +2637,16 @@ impl App {
         };
         *self.loading_workspace = true;
         let generation = self.generation;
-        Task::perform(load_workspace_data(client), move |r| {
-            Msg::WorkspaceLoaded(generation, r)
-        })
+        let sync_token = self.csa_sync_token.clone();
+        Task::perform(
+            async move {
+                match sync_token {
+                    Some(token) => load_workspace_delta(client, token).await,
+                    None => load_workspace_data(client).await,
+                }
+            },
+            move |r| Msg::WorkspaceLoaded(generation, r),
+        )
     }
     fn read_only(&self) -> bool {
         read_only(self.selected.as_ref(), &self.chats, &self.teams)
@@ -2640,6 +2675,17 @@ impl App {
                 .unwrap_or_else(|| t("core.app.channel").into()),
             None => t("core.app.welcome").into(),
         }
+    }
+}
+/// The web client's `startupdelta`: what changed since the token; any failure, a refused token included, starts clean again.
+async fn load_workspace_delta(client: Client, sync_token: String) -> Result<Workspace, CoreError> {
+    match client.startup_updates(&sync_token).await {
+        Ok(startup) => Ok(Workspace {
+            delta: true,
+            teams_complete: false,
+            ..workspace(startup)
+        }),
+        Err(_) => load_workspace_data(client).await,
     }
 }
 /// Fetch chats and teams independently: one malformed startup item must not hide teams.
@@ -2719,6 +2765,9 @@ async fn load_workspace_data(client: Client) -> Result<Workspace, CoreError> {
         .chats
         .retain(|c| conversations::is_private_chat(c, &result.teams));
     result.warning = (!warnings.is_empty()).then(|| warnings.join(" · "));
+    if result.warning.is_some() {
+        result.sync_token = None;
+    }
     Ok(result)
 }
 /// Redeems the authorization code of a sign-in that came back.
@@ -2791,27 +2840,52 @@ fn normalize_team(team: &mut Team) {
     });
 }
 fn workspace(mut startup: Startup) -> Workspace {
+    let mut loose_channels = Vec::new();
     for channel in startup.channels.drain(..) {
-        if let Some(team) = startup
+        match startup
             .teams
             .iter_mut()
             .find(|t| t.id == channel.parent_team_id)
-            && !team.channels.iter().any(|c| c.id == channel.id)
         {
-            team.channels.push(channel);
+            Some(team) if team.channels.iter().any(|c| c.id == channel.id) => {}
+            Some(team) => team.channels.push(channel),
+            None => loose_channels.push(channel),
         }
     }
+    let deleted_channels = startup
+        .teams
+        .iter()
+        .flat_map(|t| &t.channels)
+        .chain(&loose_channels)
+        .filter(|c| c.is_deleted)
+        .map(|c| &c.id);
+    let mut removed: HashSet<String> = startup
+        .teams
+        .iter()
+        .filter(|t| t.is_deleted)
+        .map(|t| &t.id)
+        .chain(deleted_channels)
+        .cloned()
+        .collect();
+    loose_channels.retain(|c| !c.is_deleted);
     startup.teams.retain(|t| !t.is_deleted);
     for team in &mut startup.teams {
         normalize_team(team);
     }
-    let favorites_folder = startup.conversation_folders.as_ref().and_then(|folders| {
-        let folder = folders
+    let folders = startup.conversation_folders.as_ref();
+    let folder = folders.and_then(|folders| {
+        folders
             .conversation_folders
             .iter()
-            .find(|f| !f.is_deleted && f.folder_type == "Favorites" && !f.id.is_empty())?;
-        Some((folder.id.clone(), folders.folder_hierarchy_version?))
+            .find(|f| !f.is_deleted && f.folder_type == "Favorites" && !f.id.is_empty())
     });
+    let favorites_folder = folder
+        .zip(folders.and_then(|f| f.folder_hierarchy_version))
+        .map(|(folder, version)| (folder.id.clone(), version));
+    let favorites_by_date = folder.is_some_and(|f| f.sort_type == "MostRecent");
+    let favorite_order: Vec<String> = folder
+        .map(|f| f.conversation_folder_items.iter().map(|i| i.conversation_id.clone()).collect())
+        .unwrap_or_default();
     let favorites: Option<HashSet<String>> = startup.conversation_folders.map(|folders| {
         folders
             .conversation_folders
@@ -2825,19 +2899,21 @@ fn workspace(mut startup: Startup) -> Workspace {
             })
             .collect()
     });
+    let (shown, hidden): (Vec<_>, Vec<_>) = startup.chats.iter().partition(|c| {
+        c.visible_in_chat_list(favorites.as_ref().is_some_and(|ids| ids.contains(&c.id)))
+    });
+    removed.extend(hidden.into_iter().map(|c| c.id.clone()));
+    let chats: Vec<Conversation> = shown
+        .into_iter()
+        .map(|c| c.conversation())
+        .filter(|c| conversations::is_private_chat(c, &startup.teams))
+        .collect();
     Workspace {
-        chats: startup
-            .chats
-            .into_iter()
-            .filter(|c| {
-                c.visible_in_chat_list(favorites.as_ref().is_some_and(|ids| ids.contains(&c.id)))
-            })
-            .map(|c| c.conversation())
-            .filter(|c| conversations::is_private_chat(c, &startup.teams))
-            .collect(),
+        chats,
         favorites,
         favorites_folder,
-        favorite_order: vec![],
+        favorite_order,
+        favorites_by_date,
         teams: startup.teams,
         more_chats: startup.metadata.is_partial_data,
         teams_complete: !startup.metadata.is_partial_data,
@@ -2846,7 +2922,96 @@ fn workspace(mut startup: Startup) -> Workspace {
         preferences: None,
         users: startup.users,
         warning: None,
+        sync_token: startup.metadata.sync_token,
+        delta: false,
+        removed,
+        loose_channels,
     }
+}
+/// The chats a load leaves listed: each keeps a newer last message seen since, and a delta or partial load keeps those it omits.
+fn merge_chats(previous: &[Conversation], workspace: &mut Workspace) -> Vec<Conversation> {
+    let mut chats = std::mem::take(&mut workspace.chats);
+    // Indexed once: hundreds of chats with many members each on large tenants.
+    let known: HashMap<&str, &Conversation> =
+        previous.iter().rev().map(|c| (c.id.as_str(), c)).collect();
+    for chat in &mut chats {
+        if let Some(old) = known.get(chat.id.as_str())
+            && let Some(message) = &old.last_message
+            && conversations::message_time(message)
+                > chat
+                    .last_message
+                    .as_ref()
+                    .and_then(conversations::message_time)
+        {
+            conversations::update_last_message(chat, message);
+            // Its read state goes with that newer message (unread from a push).
+            if old.is_read.is_some() {
+                chat.is_read = old.is_read;
+            }
+        }
+    }
+    if workspace.more_chats || workspace.delta {
+        let fresh: HashSet<&str> = chats.iter().map(|c| c.id.as_str()).collect();
+        let older: Vec<Conversation> = previous
+            .iter()
+            .filter(|old| !fresh.contains(old.id.as_str()) && !workspace.removed.contains(&old.id))
+            .cloned()
+            .collect();
+        chats.extend(older);
+    }
+    chats
+}
+/// The teams a load leaves listed; channels are only ever added to a known team, as CSA can omit a private one.
+fn merge_teams(
+    previous: &[Team],
+    channels_loaded: &HashSet<String>,
+    workspace: &mut Workspace,
+) -> Vec<Team> {
+    let delta = workspace.delta;
+    let mut teams = std::mem::take(&mut workspace.teams);
+    let removed = &workspace.removed;
+    if !workspace.teams_complete {
+        for old in previous {
+            if !teams.iter().any(|t| t.id == old.id) && !removed.contains(&old.id) {
+                teams.push(old.clone());
+            }
+        }
+    }
+    for team in &mut teams {
+        if (delta || channels_loaded.contains(&team.id))
+            && let Some(old) = previous.iter().find(|t| t.id == team.id)
+        {
+            for channel in &old.channels {
+                if !team.channels.iter().any(|c| c.id == channel.id)
+                    && !removed.contains(&channel.id)
+                {
+                    team.channels.push(channel.clone());
+                }
+            }
+            if delta {
+                for (key, value) in &old.extra {
+                    team.extra
+                        .entry(key.clone())
+                        .or_insert_with(|| value.clone());
+                }
+            }
+        }
+        if delta {
+            team.channels.retain(|c| !removed.contains(&c.id));
+            for channel in workspace
+                .loose_channels
+                .iter()
+                .filter(|c| c.parent_team_id == team.id)
+            {
+                match team.channels.iter_mut().find(|c| c.id == channel.id) {
+                    Some(known) => *known = channel.clone(),
+                    None => team.channels.push(channel.clone()),
+                }
+            }
+        }
+        normalize_team(team);
+    }
+    teams
 }
 /// The chat already gathering exactly these people, which Teams reopens; group rosters must be complete to avoid chance matches.
 fn existing_chat(
@@ -2887,6 +3052,10 @@ pub(crate) fn chat_peer<'a>(c: &'a Conversation, me: &str) -> Option<&'a str> {
         .find(|m| !m.id.eq_ignore_ascii_case(me))
         .map(|m| m.id.as_str())
         .filter(|id| id.starts_with("8:"))
+}
+/// The Entra object id ending an MRI such as `8:orgid:<oid>`.
+pub(crate) fn oid(mri: &str) -> &str {
+    mri.rsplit(':').next().unwrap_or_default()
 }
 pub(crate) fn chat_title(c: &Conversation, me: &str) -> String {
     if c.id == NOTES {
@@ -2948,6 +3117,13 @@ pub(crate) mod harness;
 #[path = "app/tests.rs"]
 mod tests;
 
+/// Third field of a consumption horizon, as the web client: the client id after any `_` prefix, else "0".
+fn horizon_client_id(message: Option<&Message>) -> &str {
+    match message.and_then(|m| m.clientmessageid.as_deref()) {
+        Some(id) if !id.is_empty() => id.split_once('_').map_or(id, |(_, rest)| rest),
+        _ => "0",
+    }
+}
 /// Whether reading up to message `read_to` covers message `id`: chat message ids are arrival times.
 fn reaches(read_to: &str, id: &str) -> bool {
     read_to.parse::<i64>().unwrap_or(0) >= id.parse::<i64>().unwrap_or(0)

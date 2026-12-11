@@ -3,12 +3,9 @@
 use crate::platform::{Event, post};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
-use objc2_foundation::NSNotification;
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 
 type Object = *mut c_void;
@@ -73,18 +70,11 @@ pub(crate) fn start() {
     // The monitor copies the block and retains the queue; the monitor itself is never released.
     std::mem::forget(queue);
 
-    let woke = RcBlock::new(|_: NonNull<NSNotification>| {
-        post(Event::NetworkChanged);
-    });
-    let token: Retained<_> = unsafe {
-        NSWorkspace::sharedWorkspace()
-            .notificationCenter()
-            .addObserverForName_object_queue_usingBlock(
-                Some(NSWorkspaceDidWakeNotification),
-                None,
-                None,
-                &woke,
-            )
-    };
-    std::mem::forget(token);
+    crate::platform_app::observe(
+        &NSWorkspace::sharedWorkspace().notificationCenter(),
+        unsafe { NSWorkspaceDidWakeNotification },
+        || {
+            post(Event::NetworkChanged);
+        },
+    );
 }

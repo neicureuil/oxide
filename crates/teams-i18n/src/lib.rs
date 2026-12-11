@@ -26,6 +26,13 @@ pub fn language() -> Language {
 pub fn english() -> bool {
     ENGLISH.load(Ordering::Relaxed)
 }
+/// Teams locale of the interface language, as the web client names it (`fr-fr`, `en-us`).
+pub fn locale() -> &'static str {
+    match language() {
+        Language::French => "fr-fr",
+        Language::English => "en-us",
+    }
+}
 
 #[derive(Deserialize)]
 pub struct Entry {

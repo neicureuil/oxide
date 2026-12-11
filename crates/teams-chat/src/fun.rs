@@ -38,55 +38,19 @@ fn field<'a>(item: &'a Value, name: &str) -> Option<&'a str> {
         .get("fieldValue")?
         .as_str()
 }
-/// The shape of an answer, without its content: its keys, nested two levels.
-pub(crate) fn shape(v: &Value) -> String {
-    match v {
-        Value::Object(o) => {
-            let keys: Vec<String> = o
-                .iter()
-                .take(12)
-                .map(|(k, v)| match v {
-                    Value::Object(_) | Value::Array(_) => format!("{k}:{}", shape_inner(v)),
-                    _ => k.clone(),
-                })
-                .collect();
-            format!("{{{}}}", keys.join(","))
-        }
-        Value::Array(a) => format!(
-            "[{} × {}]",
-            a.len(),
-            a.first().map(shape_inner).unwrap_or_default()
-        ),
-        Value::Null => "vide".into(),
-        _ => "valeur".into(),
-    }
-}
-fn shape_inner(v: &Value) -> String {
-    match v {
-        Value::Object(o) => format!(
-            "{{{}}}",
-            o.keys().take(12).cloned().collect::<Vec<_>>().join(",")
-        ),
-        Value::Array(a) => format!("[{}]", a.len()),
-        _ => "valeur".into(),
-    }
-}
-/// GIFs of `{result: [{result: [...]}]}` (first entry, as the web client) or a flat `result`; else the shape.
-fn gifs(v: &Value) -> Result<Vec<Gif>, String> {
-    let outer = v
-        .get("result")
-        .and_then(Value::as_array)
-        .ok_or_else(|| shape(v))?;
+/// GIFs of `{result: [{result: [...]}]}` (first entry, as the web client) or a flat `result`.
+fn gifs(v: &Value) -> Option<Vec<Gif>> {
+    let outer = v.get("result").and_then(Value::as_array)?;
     let items = match outer.first().and_then(|first| first.get("result")) {
         Some(Value::Array(inner)) => inner,
-        Some(Value::Null) => return Ok(vec![]),
+        Some(Value::Null) => return Some(vec![]),
         _ => outer,
     };
     let found = parse_items(items);
     if found.is_empty() && !items.is_empty() {
-        return Err(shape(v));
+        return None;
     }
-    Ok(found)
+    Some(found)
 }
 fn parse_items(items: &[Value]) -> Vec<Gif> {
     items
@@ -129,13 +93,7 @@ impl<A: Authenticator> ChatClient<A> {
         let v = self
             .mt("getGiphys", Method::POST, GIPHY, Some(body))
             .await?;
-        gifs(&v).map_err(|shape| {
-            eprintln!("teams-chat: unexpected Giphy answer {shape}");
-            Error::Decode {
-                endpoint: "getGiphys",
-                source: serde::de::Error::custom(format!("unexpected answer {shape}")),
-            }
-        })
+        gifs(&v).ok_or_else(|| Error::unexpected("getGiphys", &v))
     }
 }
 
@@ -173,13 +131,8 @@ mod tests {
         assert_eq!(found[0].preview, "https://media.giphy.com/media/a/200w.gif");
         assert_eq!(giphy_rating(Some("Moderate")), "g");
         assert_eq!(gifs(&json!({"result": []})).unwrap(), vec![]);
-        let wrapped = gifs(&json!({"value": {"result": [{"x": 1}]}})).unwrap_err();
-        assert_eq!(wrapped, "{value:{result}}");
-        assert!(
-            gifs(&json!({"result": [{"composeValue": "data:x"}]}))
-                .unwrap_err()
-                .contains("result:[1]")
-        );
+        assert_eq!(gifs(&json!({"value": {"result": [{"x": 1}]}})), None);
+        assert_eq!(gifs(&json!({"result": [{"composeValue": "data:x"}]})), None);
         assert_eq!(giphy_rating(None), "y");
     }
 }

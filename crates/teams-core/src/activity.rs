@@ -14,13 +14,93 @@ pub(crate) struct ActivityState {
     pub selected: Option<String>,
     pub unread_only: bool,
     locally_read: HashSet<String>,
-    /// Feed `consumptionHorizonBookmark` (epoch ms): older items are read whatever their `isread`, as in Teams.
-    pub(crate) bookmark_ms: Option<i64>,
+    /// Removed from the feed here: a reload must not bring them back before the server forgets them.
+    locally_deleted: HashSet<String>,
+    /// Older items are read whatever their `isread`, as in Teams.
+    pub(crate) bookmark: Bookmark,
+    /// Feed `consumptionhorizon` (epoch ms): the bell only counts newer unread items.
+    pub(crate) horizon_ms: Option<i64>,
     bookmark_requested: bool,
     /// Calendar event found for a meeting notification without `eventId`, by activity id.
     meeting_events: HashMap<String, String>,
     /// Older items were asked for since the screen opened: the list is not trimmed.
     pub(crate) paged: bool,
+}
+/// Activity types the bookmark reads with the app-wide chat or channel read time (module 27865).
+const CHAT_TYPES: [&str; 6] = [
+    "mentionInChat",
+    "reactionInChat",
+    "priority",
+    "threadChatClientOnly",
+    "threadActivity",
+    "replyInChat",
+];
+const CHANNEL_TYPES: [&str; 7] = [
+    "reaction",
+    "teamMembershipChange",
+    "mention",
+    "follow",
+    "reply",
+    "replyToReply",
+    "threadChannelClientOnly",
+];
+const BOOKMARK_SUBTYPES: [&str; 28] = [
+    "everyone",
+    "team",
+    "person",
+    "channelReplyMessage",
+    "call",
+    "meetup",
+    "bot",
+    "channel",
+    "campaign",
+    "missedCall",
+    "voicemail",
+    "oneOnOneChat",
+    "groupChat",
+    "shareFromChat",
+    "like",
+    "angry",
+    "sad",
+    "laugh",
+    "heart",
+    "surprised",
+    "tag",
+    "channelNewMessage",
+    "nearby",
+    "threadClientOnly",
+    "messageMoveCompleted",
+    "convertChatStarted",
+    "convertChatCompleted",
+    "",
+];
+/// Read times (epoch ms): the feed's `consumptionHorizonBookmark`, and `appConsumptionHorizon`'s chat and channel ones.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Bookmark {
+    pub(crate) activity: i64,
+    pub(crate) chat: i64,
+    pub(crate) channel: i64,
+}
+impl Bookmark {
+    /// `getActivityReadStatusByMessageVersionAndClientReadTime`, without the item's own `isread`.
+    fn reads(&self, data: &Value, version: i64) -> bool {
+        let kind = field(data, "activityType");
+        let bookmarked = BOOKMARK_SUBTYPES.contains(&field(data, "activitySubtype").as_str());
+        let at = if bookmarked && CHAT_TYPES.contains(&kind.as_str()) {
+            self.chat.max(self.activity)
+        } else if bookmarked && CHANNEL_TYPES.contains(&kind.as_str()) {
+            self.channel.max(self.activity)
+        } else {
+            self.activity
+        };
+        at >= version
+    }
+    /// `appConsumptionHorizon` user preference: `{chat, channel}`, possibly as a JSON string.
+    pub(crate) fn set_app_horizon(&mut self, value: &Value) {
+        let value = json_or_string(value);
+        self.chat = value.get("chat").and_then(stamp).unwrap_or(self.chat);
+        self.channel = value.get("channel").and_then(stamp).unwrap_or(self.channel);
+    }
 }
 impl ActivityState {
     /// "Mark all as read": every loaded item, and the ones a later reload brings back.
@@ -29,14 +109,34 @@ impl ActivityState {
             self.locally_read.insert(message.id.clone());
             set_read(message, true);
         }
-        self.bookmark_ms = self.bookmark_ms.max(Some(now_ms));
+        self.bookmark.activity = self.bookmark.activity.max(now_ms);
     }
     pub(crate) fn is_unread(&self, message: &Message) -> bool {
         unread(message)
-            && self
-                .bookmark_ms
-                .zip(activity_version(message))
-                .is_none_or(|(bookmark, version)| bookmark < version)
+            && activity_version(message)
+                .is_none_or(|version| !self.bookmark.reads(&metadata(message), version))
+    }
+    /// Arrived after the feed's consumption horizon: counted by the bell.
+    fn is_new(&self, message: &Message) -> bool {
+        conversations::message_time(message).is_none_or(|at| self.is_new_at(at))
+    }
+    fn is_new_at(&self, at: i64) -> bool {
+        self.horizon_ms.is_none_or(|horizon| at > horizon)
+    }
+    /// A local read state that a reload keeps until the server has it.
+    fn mark_locally(&mut self, id: &str, read: bool) {
+        if read {
+            self.locally_read.insert(id.to_owned());
+        } else {
+            self.locally_read.remove(id);
+        }
+        if let Some(message) = self.messages.iter_mut().find(|m| m.id == id) {
+            set_read(message, read);
+            // Past the bookmark, as the server's write makes it: otherwise the item would still read as read.
+            if !read {
+                message.version = Some(chrono::Utc::now().timestamp_millis().to_string());
+            }
+        }
     }
 }
 /// Version of an activity: its `version`, else its arrival time (epoch ms).
@@ -47,9 +147,9 @@ fn activity_version(message: &Message) -> Option<i64> {
         .and_then(|v| v.parse().ok())
         .or_else(|| conversations::message_time(message))
 }
-/// `0;<epoch ms>;0` ("mark all as read"), or the latest of a `{activity,chat,channel}Timestamp` object or JSON string.
-pub(crate) fn parse_bookmark(value: &Value) -> Option<i64> {
-    let stamp = |v: &Value| match v {
+/// Epoch ms, as a number, a numeric string or an ISO date.
+fn stamp(value: &Value) -> Option<i64> {
+    match value {
         Value::Number(n) => n.as_i64(),
         Value::String(s) => s.parse::<i64>().ok().or_else(|| {
             chrono::DateTime::parse_from_rfc3339(s)
@@ -57,14 +157,14 @@ pub(crate) fn parse_bookmark(value: &Value) -> Option<i64> {
                 .map(|t| t.timestamp_millis())
         }),
         _ => None,
-    };
+    }
+}
+/// The feed's `consumptionHorizonBookmark`: `0;<epoch ms>;0` ("mark all as read"), or an `activityTimestamp` object or JSON string.
+pub(crate) fn parse_bookmark(value: &Value) -> Option<i64> {
     match value {
         Value::String(s) if s.contains(';') => s.split(';').nth(1).and_then(|t| t.parse().ok()),
         Value::String(s) => parse_bookmark(&serde_json::from_str::<Value>(s).ok()?),
-        Value::Object(map) => ["activityTimestamp", "chatTimestamp", "channelTimestamp"]
-            .iter()
-            .filter_map(|k| map.get(*k).and_then(stamp))
-            .max(),
+        Value::Object(map) => map.get("activityTimestamp").and_then(stamp),
         _ => None,
     }
     .filter(|t| *t > 0)
@@ -76,8 +176,16 @@ pub(crate) enum ActivityMsg {
     Shown,
     More,
     Loaded(u64, bool, Result<MessagesPage, String>),
-    ReadMarked(u64, String, Result<(), String>),
-    BookmarkLoaded(u64, Option<i64>),
+    /// "Mark as read / unread" from the item's menu.
+    SetRead(String, bool),
+    Delete(String),
+    /// Items whose change was not saved, and the read state asked for.
+    ReadMarked(u64, Vec<String>, bool, Result<(), String>),
+    Deleted(u64, Box<Message>, Result<(), String>),
+    /// The feed's bookmark and consumption horizon.
+    BookmarkLoaded(u64, Option<i64>, Option<i64>),
+    /// The previous horizon, restored if the new one was not saved.
+    HorizonSaved(u64, Option<i64>, Result<(), String>),
     MeetingFound(
         u64,
         String,
@@ -152,20 +260,66 @@ pub(crate) fn date_time_range(text: &str) -> Option<(String, String)> {
     Some((tag("StartDateTime")?, tag("EndDateTime")?))
 }
 
+/// `activity.disabledActivities` of config-prod: never stored, counted or shown.
+const DISABLED_ACTIVITIES: [&str; 8] = [
+    "msGraph_pageNewsLink",
+    "msGraph_teamsRecommendation",
+    "msGraph_smbWelcome",
+    "msGraph_appsRecommendation",
+    "msGraph_upgradeRecommendation",
+    "msGraph_helpRecommendation",
+    "teamMembershipChange_hostOwnerUnshareChannelOwnerNotify",
+    "teamMembershipChange_hostOwnerUnshareTeamOwnerNotify",
+];
+pub(crate) fn disabled(data: &Value) -> bool {
+    let key = format!(
+        "{}_{}",
+        field(data, "activityType"),
+        field(data, "activitySubtype")
+    );
+    DISABLED_ACTIVITIES.contains(&key.as_str())
+}
+/// `toastSettings` key of the other activities the web toasts (off when unset); `None` for those it never toasts.
+pub(crate) fn toast_setting(kind: &str, subtype: &str) -> Option<&'static str> {
+    Some(match (kind, subtype) {
+        ("mentionInChat", "nearby") => "MentionInChat_Nearby",
+        ("teamMembershipChange", "addedToSharedChannel") => {
+            "TeamMembershipChange_AddedToSharedChannel"
+        }
+        ("teamMembershipChange", "channelOwnerUnshareTeamOwnerNotify") => {
+            "TeamMembershipChange_ChannelOwnerUnshareTeamOwnerNotify"
+        }
+        ("teamMembershipChange", "promotedToSharedChannelOwner") => {
+            "TeamMembershipChange_PromotedToSharedChannelOwner"
+        }
+        ("teamMembershipChange", "teamShareTeamOwnerNotify") => {
+            "TeamMembershipChange_TeamShareTeamOwnerNotify"
+        }
+        ("teamMembershipChange", "teamOwnerUnshareChannelOwnerNotify") => {
+            "TeamMembershipChange_TeamOwnerUnshareChannelOwnerNotify"
+        }
+        ("dLP", "notifySender") => "DLP_NotifySender",
+        ("dLP", "warning") => "DLP_Warning",
+        _ => return None,
+    })
+}
 /// `activityContext`, an object or a JSON string.
-fn activity_context(data: &Value) -> Value {
-    match data.get("activityContext") {
-        Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::Null),
-        Some(value) => value.clone(),
-        None => Value::Null,
+pub(crate) fn activity_context(data: &Value) -> Value {
+    data.get("activityContext")
+        .map(json_or_string)
+        .unwrap_or(Value::Null)
+}
+/// A JSON value, or the JSON a string carries (`Null` if unreadable).
+fn json_or_string(value: &Value) -> Value {
+    match value {
+        Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+        other => other.clone(),
     }
 }
 /// `templateParameters`: a list of `{name, value}`, possibly as a JSON string.
 fn template_parameters(context: &Value) -> Vec<(String, String)> {
-    let value = match context.get("templateParameters") {
-        Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::Null),
-        Some(value) => value.clone(),
-        None => return Vec::new(),
+    let Some(value) = context.get("templateParameters").map(json_or_string) else {
+        return Vec::new();
     };
     match value {
         Value::Array(items) => items
@@ -430,6 +584,8 @@ pub(crate) fn label(kind: &str) -> &'static str {
         }
         "reply" | "replyToReply" | "replyInChat" | "communityReply" => t("core.activity.replied_2"),
         "chat" => t("core.activity.sent_a_message_2"),
+        "follow" => t("core.activity.posted"),
+        "priority" => t("core.activity.sent_an_urgent_message"),
         "missedCall" => t("core.activity.missed_call"),
         "addedToTeam" | "teamMembershipChange" => t("core.activity.team_update"),
         "calendar" => t("core.activity.calendar_update"),
@@ -469,7 +625,7 @@ impl App {
     }
     /// The 1:1 chat with this person, for "Conversation" on a missed call.
     fn direct_chat_with(&self, mri: &str) -> Option<String> {
-        let oid = mri.rsplit(':').next().filter(|s| !s.is_empty())?;
+        let oid = Some(oid(mri)).filter(|s| !s.is_empty())?;
         self.chats
             .iter()
             .find(|c| {
@@ -622,7 +778,7 @@ impl App {
         );
         Task::batch([bookmark, load])
     }
-    /// Once per session: the bookmark another client may have moved ("mark all as read").
+    /// Once per session: the bookmark and horizon another client may have moved.
     fn load_activity_bookmark(&mut self) -> Task<Msg> {
         let Some(client) = self
             .client
@@ -635,20 +791,115 @@ impl App {
         let generation = self.generation;
         Task::perform(
             async move {
-                client.conversation(FEED).await.ok().and_then(|c| {
-                    c.properties
-                        .get("consumptionHorizonBookmark")
-                        .and_then(parse_bookmark)
-                })
+                let feed = client.conversation(FEED).await.ok();
+                let property = |name: &str| feed.as_ref().and_then(|c| c.properties.get(name));
+                let bookmark = property("consumptionHorizonBookmark").and_then(parse_bookmark);
+                let horizon = property("consumptionhorizon")
+                    .and_then(Value::as_str)
+                    .and_then(teams_chat::receipts::horizon_time);
+                (bookmark, horizon)
             },
-            move |b| Msg::Activity(ActivityMsg::BookmarkLoaded(generation, b)),
+            move |(bookmark, horizon)| {
+                Msg::Activity(ActivityMsg::BookmarkLoaded(generation, bookmark, horizon))
+            },
         )
+    }
+    /// Opening the feed resets the bell: the horizon moves to the newest item (`resetNewActivitiesCount`).
+    pub(crate) fn reset_activity_count(&mut self) -> Task<Msg> {
+        let newest = self
+            .activity
+            .messages
+            .iter()
+            .filter(|m| !m.is_deleted())
+            .filter_map(|m| Some((conversations::message_time(m)?, m)))
+            .max_by_key(|(at, _)| *at);
+        let Some((at, message)) = newest.filter(|(at, _)| self.activity.is_new_at(*at)) else {
+            return Task::none();
+        };
+        let Some(client) = self.client.clone() else {
+            return Task::none();
+        };
+        let activity_id = Some(field(&metadata(message), "activityId"))
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| message.id.clone());
+        let horizon = format!(
+            "{at};{};{activity_id}",
+            chrono::Utc::now().timestamp_millis()
+        );
+        let previous = self.activity.horizon_ms.replace(at);
+        let generation = self.generation;
+        Task::perform(
+            async move {
+                client
+                    .set_conversation_property(FEED, "consumptionhorizon", json!(horizon))
+                    .await
+                    .map(drop)
+                    .map_err(|e| e.to_string())
+            },
+            move |r| Msg::Activity(ActivityMsg::HorizonSaved(generation, previous, r)),
+        )
+    }
+    /// PUTs `isread` on feed items one after the other (the web throttles them); the ones left are reverted on failure.
+    fn set_activities_read(&mut self, ids: Vec<String>, read: bool) -> Task<Msg> {
+        let Some(client) = self.client.clone().filter(|_| !ids.is_empty()) else {
+            return Task::none();
+        };
+        for id in &ids {
+            self.activity.mark_locally(id, read);
+        }
+        let generation = self.generation;
+        Task::perform(
+            async move {
+                let body = json!({"isread": read.to_string()});
+                for (i, id) in ids.iter().enumerate() {
+                    if let Err(e) = client
+                        .set_message_property(FEED, id, "isread", &body, false)
+                        .await
+                    {
+                        return (ids[i..].to_vec(), Err(e.to_string()));
+                    }
+                }
+                (Vec::new(), Ok(()))
+            },
+            move |(left, r)| Msg::Activity(ActivityMsg::ReadMarked(generation, left, read, r)),
+        )
+    }
+    /// Reading a conversation reads its feed items about the messages loaded there (`markMessagesAsRead`).
+    pub(crate) fn read_conversation_activities(&mut self, conv: &str) -> Task<Msg> {
+        if self.selected.as_ref().is_none_or(|s| s.id() != conv) {
+            return Task::none();
+        }
+        let loaded: HashSet<&str> = if notifications::is_channel_id(conv) {
+            self.conv
+                .posts()
+                .iter()
+                .flat_map(|p| &p.messages)
+                .map(|m| m.id.as_str())
+                .collect()
+        } else {
+            self.conv.messages().iter().map(|m| m.id.as_str()).collect()
+        };
+        let ids: Vec<String> = self
+            .activity
+            .messages
+            .iter()
+            .filter(|m| self.activity.is_unread(m))
+            .filter(|m| {
+                let data = metadata(m);
+                field(&data, "sourceThreadId") == conv
+                    && loaded.contains(field(&data, "sourceMessageId").as_str())
+            })
+            .map(|m| m.id.clone())
+            .collect();
+        self.set_activities_read(ids, true)
     }
     pub(crate) fn update_activity(&mut self, msg: ActivityMsg) -> Task<Msg> {
         match msg {
             ActivityMsg::Loaded(g, _, _)
-            | ActivityMsg::ReadMarked(g, _, _)
-            | ActivityMsg::BookmarkLoaded(g, _)
+            | ActivityMsg::ReadMarked(g, _, _, _)
+            | ActivityMsg::Deleted(g, _, _)
+            | ActivityMsg::BookmarkLoaded(g, _, _)
+            | ActivityMsg::HorizonSaved(g, _, _)
             | ActivityMsg::MeetingFound(g, _, _)
                 if g != self.generation =>
             {
@@ -667,10 +918,50 @@ impl App {
                 }
                 Task::none()
             }
-            ActivityMsg::BookmarkLoaded(_, bookmark) => {
-                // A later local "mark all as read" is not undone by an older server value.
-                if bookmark.is_some() {
-                    self.activity.bookmark_ms = self.activity.bookmark_ms.max(bookmark);
+            ActivityMsg::BookmarkLoaded(_, bookmark, horizon) => {
+                // A later local "mark all as read" or reset is not undone by an older server value.
+                let activity = &mut *self.activity;
+                activity.bookmark.activity = activity.bookmark.activity.max(bookmark.unwrap_or(0));
+                activity.horizon_ms = activity.horizon_ms.max(horizon);
+                Task::none()
+            }
+            ActivityMsg::HorizonSaved(_, previous, result) => {
+                if result.is_err() {
+                    self.activity.horizon_ms = previous;
+                }
+                Task::none()
+            }
+            ActivityMsg::SetRead(id, read) => self.set_activities_read(vec![id], read),
+            ActivityMsg::Delete(id) => {
+                let Some(client) = self.client.clone() else {
+                    return Task::none();
+                };
+                let Some(index) = self.activity.messages.iter().position(|m| m.id == id) else {
+                    return Task::none();
+                };
+                let message = Box::new(self.activity.messages.remove(index));
+                self.activity.locally_deleted.insert(id.clone());
+                if self.activity.selected.as_ref() == Some(&id) {
+                    self.activity.selected = None;
+                }
+                let generation = self.generation;
+                Task::perform(
+                    async move {
+                        client
+                            .delete_message(FEED, &id)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    move |r| Msg::Activity(ActivityMsg::Deleted(generation, message, r)),
+                )
+            }
+            ActivityMsg::Deleted(_, message, result) => {
+                if result.is_err() {
+                    let activity = &mut *self.activity;
+                    activity.locally_deleted.remove(&message.id);
+                    conversation::merge_messages(&mut activity.messages, vec![*message]);
+                    activity.error =
+                        Some(t("core.activity.the_notification_could_not_be_deleted").into());
                 }
                 Task::none()
             }
@@ -689,6 +980,10 @@ impl App {
                                 next_cursor.clone()
                             };
                         }
+                        page.messages.retain(|m| {
+                            !self.activity.locally_deleted.contains(&m.id)
+                                && !disabled(&metadata(m))
+                        });
                         for message in &mut page.messages {
                             if self.activity.locally_read.contains(&message.id) {
                                 set_read(message, true);
@@ -706,16 +1001,25 @@ impl App {
                     }
                     Err(error) => self.activity.error = Some(error),
                 }
+                // The list is in sight: what arrives is seen, the bell stays at zero.
+                if *self.nav == Nav::Activity && self.client_active() {
+                    return self.reset_activity_count();
+                }
                 Task::none()
             }
-            ActivityMsg::ReadMarked(_, id, result) => {
+            ActivityMsg::ReadMarked(_, left, read, result) => {
                 if result.is_err() {
-                    self.activity.locally_read.remove(&id);
-                    if let Some(m) = self.activity.messages.iter_mut().find(|m| m.id == id) {
-                        set_read(m, false);
+                    for id in &left {
+                        self.activity.mark_locally(id, !read);
                     }
-                    self.activity.error =
-                        Some(t("core.activity.the_notification_could_not_be_marked").into());
+                    self.activity.error = Some(
+                        t(if read {
+                            "core.activity.the_notification_could_not_be_marked"
+                        } else {
+                            "core.activity.the_notification_could_not_be_marked_unread"
+                        })
+                        .into(),
+                    );
                 }
                 Task::none()
             }
@@ -764,33 +1068,8 @@ impl App {
                         .unwrap_or_else(Task::none),
                 };
                 *self.nav = Nav::Activity;
-                let read = if self.activity.is_unread(&message)
-                    && let Some(client) = self.client.clone()
-                {
-                    self.activity.locally_read.insert(id.clone());
-                    if let Some(m) = self.activity.messages.iter_mut().find(|m| m.id == id) {
-                        set_read(m, true);
-                    }
-                    let generation = self.generation;
-                    let result_id = id.clone();
-                    Task::perform(
-                        async move {
-                            client
-                                .set_message_property(
-                                    FEED,
-                                    &id,
-                                    "isread",
-                                    &json!({"isread":"true"}),
-                                    false,
-                                )
-                                .await
-                                .map(drop)
-                                .map_err(|_| "read failed".to_owned())
-                        },
-                        move |result| {
-                            Msg::Activity(ActivityMsg::ReadMarked(generation, result_id, result))
-                        },
-                    )
+                let read = if self.activity.is_unread(&message) {
+                    self.set_activities_read(vec![id], true)
                 } else {
                     Task::none()
                 };
@@ -804,11 +1083,19 @@ impl App {
             }
         }
     }
+    /// The bell (`BellCountProcessor`): unread items past the horizon, but reactions in muted chats.
     pub(crate) fn activity_unread_count(&self) -> u32 {
         self.activity
             .messages
             .iter()
-            .filter(|m| !m.is_deleted() && self.activity.is_unread(m))
+            .filter(|m| !m.is_deleted() && self.activity.is_new(m) && self.activity.is_unread(m))
+            .filter(|m| {
+                let data = metadata(m);
+                !(matches!(
+                    field(&data, "activityType").as_str(),
+                    "likeInChat" | "reactionInChat"
+                ) && self.chat_muted(&field(&data, "sourceThreadId")))
+            })
             .count() as u32
     }
 }
@@ -961,10 +1248,11 @@ mod tests {
             parse_bookmark(&json!(
                 "{\"id\":1,\"activityTimestamp\":1700000000000,\"chatTimestamp\":1700000000500}"
             )),
-            Some(1_700_000_000_500)
+            Some(1_700_000_000_000),
+            "chat and channel times come from appConsumptionHorizon"
         );
         assert_eq!(
-            parse_bookmark(&json!({"channelTimestamp": "2026-10-15T08:00:00Z"})),
+            parse_bookmark(&json!({"activityTimestamp": "2026-10-15T08:00:00Z"})),
             Some(1_792_051_200_000)
         );
         assert_eq!(parse_bookmark(&json!("0;0;0")), None);
@@ -982,7 +1270,11 @@ mod tests {
             }),
         ));
         assert_eq!(app.activity_unread_count(), 2);
-        let _ = app.update_activity(ActivityMsg::BookmarkLoaded(0, Some(1_792_051_200_000)));
+        let _ = app.update_activity(ActivityMsg::BookmarkLoaded(
+            0,
+            Some(1_792_051_200_000),
+            None,
+        ));
         assert_eq!(
             app.activity_unread_count(),
             1,
@@ -990,9 +1282,112 @@ mod tests {
         );
         // An older server value never undoes a newer local "mark all as read".
         app.activity.mark_all_locally_read(1_792_200_000_000);
-        let _ = app.update_activity(ActivityMsg::BookmarkLoaded(0, Some(1)));
-        assert_eq!(app.activity.bookmark_ms, Some(1_792_200_000_000));
+        let _ = app.update_activity(ActivityMsg::BookmarkLoaded(0, Some(1), None));
+        assert_eq!(app.activity.bookmark.activity, 1_792_200_000_000);
         assert_eq!(app.activity_unread_count(), 0);
+    }
+    fn item(id: &str, date: &str, kind: &str, subtype: &str, conv: &str) -> Message {
+        serde_json::from_value(json!({"id":id,"originalarrivaltime":date,"properties":{
+            "isread":"false","activity":{"activityType":kind,"activitySubtype":subtype,
+                "sourceThreadId":conv,"sourceMessageId":id,"sourceUserId":"8:orgid:peer"}
+        }}))
+        .unwrap()
+    }
+    #[test]
+    fn the_bell_counts_past_the_horizon_and_the_bookmark_reads_by_kind() {
+        let mut app = App::empty();
+        let at = |t: &str| format!("2026-10-15T{t}:00Z");
+        let page = MessagesPage {
+            messages: vec![
+                item(
+                    "chat",
+                    &at("08:00"),
+                    "mentionInChat",
+                    "person",
+                    "19:chat@thread.v2",
+                ),
+                item(
+                    "liked",
+                    &at("09:00"),
+                    "reactionInChat",
+                    "like",
+                    "19:quiet@thread.v2",
+                ),
+                item("team", &at("10:00"), "mention", "team", "19:c@thread.tacv2"),
+                item("news", &at("11:00"), "msGraph", "pageNewsLink", ""),
+            ],
+            ..Default::default()
+        };
+        let _ = app.update_activity(ActivityMsg::Loaded(0, false, Ok(page)));
+        assert_eq!(
+            app.activity_rows().len(),
+            3,
+            "disabled activities are dropped"
+        );
+        assert_eq!(app.activity_unread_count(), 3);
+        let horizon = chrono::DateTime::parse_from_rfc3339(&at("08:30"))
+            .unwrap()
+            .timestamp_millis();
+        let _ = app.update_activity(ActivityMsg::BookmarkLoaded(0, None, Some(horizon)));
+        assert_eq!(app.activity_unread_count(), 2, "only past the horizon");
+        assert_eq!(unread_rows(&app), 3, "the list still shows them unread");
+        let _ = app.update_activity(ActivityMsg::HorizonSaved(0, None, Err("x".into())));
+        assert_eq!(
+            app.activity.horizon_ms, None,
+            "restored when the reset is not saved"
+        );
+
+        // `appConsumptionHorizon` reads each kind with its own app-wide time.
+        app.activity
+            .bookmark
+            .set_app_horizon(&json!(r#"{"chat":"1792060000000","channel":1}"#));
+        let rows = app.activity_rows();
+        let unread = |id: &str| rows.iter().find(|r| r.id == id).unwrap().unread;
+        assert!(
+            !unread("chat") && !unread("liked"),
+            "chat items before the chat time"
+        );
+        assert!(unread("team"));
+    }
+    #[test]
+    fn a_failed_unread_mark_or_deletion_puts_the_item_back() {
+        let mut app = App::empty();
+        let page = MessagesPage {
+            messages: vec![item(
+                "a",
+                "2026-10-15T08:00:00Z",
+                "mention",
+                "person",
+                "19:c@thread.tacv2",
+            )],
+            ..Default::default()
+        };
+        let _ = app.update_activity(ActivityMsg::Loaded(0, false, Ok(page)));
+        app.activity.mark_locally("a", true);
+        assert_eq!(unread_rows(&app), 0);
+        app.activity.mark_locally("a", false);
+        app.activity.bookmark.activity = 1_792_051_200_000;
+        assert_eq!(
+            unread_rows(&app),
+            1,
+            "an item marked unread stays past the bookmark"
+        );
+        let _ = app.update_activity(ActivityMsg::ReadMarked(
+            0,
+            vec!["a".into()],
+            false,
+            Err("x".into()),
+        ));
+        assert_eq!(unread_rows(&app), 0);
+        assert!(app.activity.error.is_some());
+
+        let message = Box::new(app.activity.messages.remove(0));
+        let _ = app.update_activity(ActivityMsg::Deleted(0, message, Err("x".into())));
+        assert_eq!(app.activity_rows().len(), 1);
+    }
+    /// Rows shown unread; the bell itself resets while the list is in front.
+    fn unread_rows(app: &App) -> usize {
+        app.activity_rows().iter().filter(|r| r.unread).count()
     }
     fn notification(id: &str, read: bool, date: &str) -> Message {
         serde_json::from_value(json!({"id":id,"originalarrivaltime":date,"properties":{
@@ -1037,11 +1432,11 @@ mod tests {
         };
         let _ = app.update_activity(ActivityMsg::Loaded(0, false, Ok(page())));
         assert_eq!(app.activity_rows().len(), 2);
-        assert_eq!(app.activity_unread_count(), 1);
+        assert_eq!(unread_rows(&app), 1);
         assert_eq!(app.activity_rows()[0].preview, "Bonjour");
         let task = app.update_activity(ActivityMsg::Open("new".into()));
         assert_eq!(app.activity_rows().len(), 2);
-        assert_eq!(app.activity_unread_count(), 0);
+        assert_eq!(unread_rows(&app), 0);
         for job in task.0 {
             if let crate::task::Job::Future(future) = job {
                 let Msg::Activity(result) = future.await else {
@@ -1053,7 +1448,7 @@ mod tests {
         assert!(app.activity.error.is_none(), "{:?}", app.activity.error);
         let _ = app.update_activity(ActivityMsg::Loaded(0, false, Ok(page())));
         assert_eq!(
-            app.activity_unread_count(),
+            unread_rows(&app),
             0,
             "stale refresh must not undo a successful read"
         );
@@ -1078,10 +1473,11 @@ mod tests {
         assert_eq!(app.activity_rows().len(), 3);
         let _ = app.update_activity(ActivityMsg::ReadMarked(
             0,
-            "new".into(),
+            vec!["new".into()],
+            true,
             Err("failed".into()),
         ));
-        assert_eq!(app.activity_unread_count(), 1);
+        assert_eq!(unread_rows(&app), 1);
         server.abort();
     }
     #[test]

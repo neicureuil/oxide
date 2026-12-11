@@ -16,6 +16,10 @@ pub struct Person {
     pub friendly_name: String,
     pub email: String,
     pub role: Option<String>,
+    /// Resolved through `fetchFederated`: another tenant (`isFederated`).
+    pub federated: bool,
+    /// `userType: "Guest"`.
+    pub guest: bool,
 }
 impl<'de> Deserialize<'de> for Person {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -35,6 +39,10 @@ impl<'de> Deserialize<'de> for Person {
             user_principal_name: Option<String>,
             #[serde(default, deserialize_with = "csa_role")]
             role: Option<String>,
+            #[serde(alias = "federated")]
+            is_federated: Option<bool>,
+            user_type: Option<String>,
+            guest: Option<bool>,
         }
         let profile = Profile::deserialize(deserializer)?;
         let id = profile
@@ -68,6 +76,9 @@ impl<'de> Deserialize<'de> for Person {
                 .find(|s| !s.trim().is_empty())
                 .unwrap_or_default(),
             role: profile.role,
+            federated: profile.is_federated.unwrap_or_default(),
+            guest: profile.guest.unwrap_or_default()
+                || profile.user_type.as_deref() == Some("Guest"),
         })
     }
 }
@@ -93,24 +104,136 @@ impl Person {
     }
 }
 
+/// The web client's people pickers that search on 3S (`disabledPickersFromSearchV2`).
+#[derive(Debug, Clone, Copy)]
+pub enum PeoplePicker {
+    NewChat,
+    AddToChat,
+    AddToMeeting,
+    SearchPeopleFilter,
+}
+impl PeoplePicker {
+    /// Only `addToChat` has its own scenario; the others use `default3SScenarioName`.
+    fn scenario(self) -> &'static str {
+        match self {
+            Self::AddToChat => "peoplepicker.addToChat",
+            _ => "peoplepicker.newChat",
+        }
+    }
+}
+const SUGGESTIONS: &str = "search/api/v1/suggestions";
+/// `default3SSearchResultsCount`.
+const SUGGESTED_PEOPLE: u32 = 25;
+const SUGGESTION_FIELDS: [&str; 17] = [
+    "Id",
+    "MRI",
+    "DisplayName",
+    "EmailAddresses",
+    "PeopleType",
+    "PeopleSubtype",
+    "Phones",
+    "UserPrincipalName",
+    "GivenName",
+    "Surname",
+    "Cid",
+    "CompanyName",
+    "JobTitle",
+    "ImAddress",
+    "ExternalDirectoryObjectId",
+    "ConcatenatedId",
+    "Department",
+];
+
 impl<A: Authenticator> ChatClient<A> {
+    /// The web client's picker search: 3S suggestions, then `searchV2` for an email when 3S fails (guests) or finds no one.
+    pub async fn search_people_for(
+        &self,
+        query: &str,
+        picker: PeoplePicker,
+    ) -> Result<Vec<Person>, Error> {
+        if !query.contains('@')
+            && let Ok(people) = self.suggest_people(query, picker).await
+            && !people.is_empty()
+        {
+            return Ok(people);
+        }
+        self.search_people(query).await
+    }
+    /// 3S people suggestions, filtered to organisation users and guests, the people a chat can hold.
+    pub async fn suggest_people(
+        &self,
+        query: &str,
+        picker: PeoplePicker,
+    ) -> Result<Vec<Person>, Error> {
+        let term = |field: &str, value: &str| json!({"Term": {field: value}});
+        let body = json!({
+            "EntityRequests": [{
+                "Query": {"QueryString": query, "DisplayQueryString": query},
+                "EntityType": "People",
+                "Size": SUGGESTED_PEOPLE,
+                "Fields": SUGGESTION_FIELDS,
+                "Filter": {"And": [
+                    {"Or": [term("PeopleType", "Person"), term("PeopleType", "Other")]},
+                    {"Or": [term("PeopleSubtype", "OrganizationUser"), term("PeopleSubtype", "Guest")]},
+                ]},
+                "Provenances": ["Mailbox", "Directory"],
+                "From": 0,
+            }],
+            "Scenario": {"Name": picker.scenario()},
+            "Cvid": uuid::Uuid::new_v4().to_string(),
+            "AppName": "Microsoft Teams",
+            "LogicalId": uuid::Uuid::new_v4().to_string(),
+        });
+        let headers =
+            crate::search::substrate_headers("EnableSelfSuggestion,TeamsHiddenPeopleDirectorySearch");
+        let response: Value = self
+            .service_json(
+                Service::SubstrateSearch,
+                "people suggestions",
+                Method::POST,
+                &format!("{SUGGESTIONS}?scenario={}", picker.scenario()),
+                Some(body),
+                headers,
+            )
+            .await?;
+        suggested_people(&response)
+            .ok_or_else(|| Error::unexpected("people suggestions", &response))
+    }
     pub async fn search_people(&self, query: &str) -> Result<Vec<Person>, Error> {
         let response: Value = self.service_json(Service::MiddleTier, "people", Method::POST,
             "beta/users/searchV2?includeDLs=false&includeBots=false&enableGuest=true&source=newChat", Some(json!(query)), HeaderMap::new()).await?;
         decode_value_list("people", response)
     }
     pub async fn profile_picture(&self, mri: &str, name: &str) -> Result<Vec<u8>, Error> {
-        let path = format!(
+        self.picture(&format!(
             "beta/users/{}/profilepicturev2?displayname={}&size=HR96x96",
             enc(mri),
             enc(name)
-        );
+        ))
+        .await
+    }
+    /// A team's picture by its Microsoft 365 group, as the web client's team list asks for it.
+    pub async fn team_picture(
+        &self,
+        group_id: &str,
+        etag: &str,
+        name: &str,
+    ) -> Result<Vec<u8>, Error> {
+        self.picture(&format!(
+            "beta/teams/{}/profilepicturev2?etag={}&displayName={}&voidCache=true",
+            enc(group_id),
+            enc(etag),
+            enc(name)
+        ))
+        .await
+    }
+    async fn picture(&self, path: &str) -> Result<Vec<u8>, Error> {
         let mut response = self
             .service_request(
                 Service::ProfileImages,
                 "profile picture",
                 Method::GET,
-                &path,
+                path,
                 None,
                 HeaderMap::new(),
             )
@@ -189,8 +312,43 @@ impl<A: Authenticator> ChatClient<A> {
                 HeaderMap::new(),
             )
             .await?;
-        decode_value_list("federated profiles", response)
+        let mut people: Vec<Person> = decode_value_list("federated profiles", response)?;
+        people.iter_mut().for_each(|p| p.federated = true);
+        Ok(people)
     }
+}
+
+/// People of a 3S answer (`Groups[].Suggestions[]`).
+fn suggested_people(response: &Value) -> Option<Vec<Person>> {
+    let groups = response.get("Groups").and_then(Value::as_array)?;
+    let text = |item: &Value, key: &str| {
+        item.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+    };
+    Some(groups
+        .iter()
+        .filter_map(|group| group.get("Suggestions")?.as_array())
+        .flatten()
+        .filter(|item| text(item, "EntityType").is_none_or(|kind| kind == "People"))
+        .filter_map(|item| {
+            let mri = text(item, "MRI").or_else(|| {
+                text(item, "ExternalDirectoryObjectId").map(|id| format!("8:orgid:{id}"))
+            })?;
+            Some(Person {
+                mri,
+                display_name: text(item, "DisplayName").unwrap_or_default(),
+                email: item
+                    .pointer("/EmailAddresses/0")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| text(item, "UserPrincipalName"))
+                    .unwrap_or_default(),
+                ..Default::default()
+            })
+        })
+        .collect())
 }
 
 fn csa_role<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
