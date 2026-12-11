@@ -1409,6 +1409,55 @@ fn startup_delta_merges_into_the_lists_and_keeps_its_token() {
     assert!(channels.contains(&"c1") && channels.contains(&"c3") && !channels.contains(&"c2"));
     assert_eq!(app.csa_sync_token.as_deref(), Some("second"));
 }
+/// CSA can omit a private channel: a full load only adds to the channels of a team already loaded.
+#[test]
+fn merge_teams_keeps_omitted_channels_of_loaded_teams_only() {
+    let load = |channels: serde_json::Value| {
+        workspace(
+            serde_json::from_value(serde_json::json!({
+                "teams":[{"id":"t1","displayName":"T1","channels":channels}]
+            }))
+            .unwrap(),
+        )
+    };
+    let old = merge_teams(
+        &[],
+        &HashSet::new(),
+        &mut load(serde_json::json!([{"id":"c1"},{"id":"private"}])),
+    );
+    let keeps_private = |loaded: &HashSet<String>| {
+        let teams = merge_teams(&old, loaded, &mut load(serde_json::json!([{"id":"c1"}])));
+        teams[0].channels.iter().any(|c| c.id == "private")
+    };
+    assert!(keeps_private(&HashSet::from(["t1".to_owned()])));
+    assert!(!keeps_private(&HashSet::new()));
+}
+/// A complete load replaces the chat list; a delta keeps the chats it omits unless they were removed.
+#[test]
+fn merge_chats_replaces_on_a_full_load_and_merges_a_delta() {
+    let old: Vec<Conversation> = ["19:a@thread.v2", "19:b@thread.v2"]
+        .map(|id| serde_json::from_value(serde_json::json!({ "id": id })).unwrap())
+        .to_vec();
+    let load = || {
+        workspace(
+            serde_json::from_value(serde_json::json!({
+                "chats":[{"id":"19:c@thread.v2","title":"C"},{"id":"19:b@thread.v2","isConversationDeleted":true}]
+            }))
+            .unwrap(),
+        )
+    };
+    let ids =
+        |chats: Vec<Conversation>| -> Vec<String> { chats.into_iter().map(|c| c.id).collect() };
+    assert_eq!(ids(merge_chats(&old, &mut load())), ["19:c@thread.v2"]);
+    let mut delta = Workspace {
+        delta: true,
+        ..load()
+    };
+    assert_eq!(
+        ids(merge_chats(&old, &mut delta)),
+        ["19:c@thread.v2", "19:a@thread.v2"]
+    );
+}
 #[tokio::test]
 async fn demo_reactions_work_on_private_messages_channel_posts_and_replies() {
     let addr = mock::spawn();

@@ -1574,59 +1574,19 @@ impl App {
             Msg::WorkspaceLoaded(_, result) => {
                 *self.loading_workspace = false;
                 match result {
-                    Ok(workspace) => {
+                    Ok(mut workspace) => {
                         if let Some(preferences) = &workspace.preferences {
                             self.preferences_loaded(preferences);
                             self.receipts_preferences(preferences);
                         }
-                        let delta = workspace.delta;
-                        if workspace.favorites.is_some() {
-                            *self.favorites = workspace.favorites;
-                        }
-                        if !delta || workspace.favorites_folder.is_some() {
-                            self.favorites_folder = workspace.favorites_folder;
-                        }
-                        if !workspace.favorite_order.is_empty() {
-                            self.pinned_order = workspace.favorite_order;
-                        }
-                        if !delta {
-                            *self.notice = workspace.warning;
-                            *self.teams_problem = workspace.teams_problem;
-                        }
-                        if !delta || workspace.sync_token.is_some() {
-                            self.csa_sync_token = workspace.sync_token;
-                        }
                         Arc::make_mut(&mut self.profiles).extend(
-                            workspace
-                                .users
+                            std::mem::take(&mut workspace.users)
                                 .into_iter()
                                 .filter(|p| !p.mri.is_empty())
                                 .map(|p| (p.mri.clone(), p)),
                         );
-                        let mut chats = workspace.chats;
-                        // Indexed once: hundreds of chats with many members each on large tenants.
-                        let known: HashMap<&str, &Conversation> = self
-                            .chats
-                            .iter()
-                            .rev()
-                            .map(|c| (c.id.as_str(), c))
-                            .collect();
                         let mut by_case = None;
-                        for chat in &mut chats {
-                            if let Some(old) = known.get(chat.id.as_str())
-                                && let Some(message) = &old.last_message
-                                && conversations::message_time(message)
-                                    > chat
-                                        .last_message
-                                        .as_ref()
-                                        .and_then(conversations::message_time)
-                            {
-                                conversations::update_last_message(chat, message);
-                                // Its read state goes with that newer message (unread from a push).
-                                if old.is_read.is_some() {
-                                    chat.is_read = old.is_read;
-                                }
-                            }
+                        for chat in &mut workspace.chats {
                             let changed = self.details.get(&chat.id).is_some_and(|d| {
                                 chat.roster_version
                                     .as_ref()
@@ -1641,67 +1601,26 @@ impl App {
                             }
                             conversations::resolve_names_in(chat, &self.profiles, &mut by_case);
                         }
-                        if workspace.more_chats || delta {
-                            let fresh: HashSet<&str> =
-                                chats.iter().map(|c| c.id.as_str()).collect();
-                            let older: Vec<Conversation> = self
-                                .chats
-                                .iter()
-                                .filter(|old| {
-                                    !fresh.contains(old.id.as_str())
-                                        && !workspace.removed.contains(&old.id)
-                                })
-                                .cloned()
-                                .collect();
-                            chats.extend(older);
+                        *self.chats = merge_chats(&self.chats, &mut workspace);
+                        *self.teams =
+                            merge_teams(&self.teams, &self.channels_loaded, &mut workspace);
+                        let delta = workspace.delta;
+                        if workspace.favorites.is_some() {
+                            *self.favorites = workspace.favorites;
                         }
-                        *self.chats = chats;
-                        let mut teams = workspace.teams;
-                        if !workspace.teams_complete {
-                            for old in &*self.teams {
-                                if !teams.iter().any(|t| t.id == old.id)
-                                    && !workspace.removed.contains(&old.id)
-                                {
-                                    teams.push(old.clone());
-                                }
-                            }
+                        if !delta || workspace.favorites_folder.is_some() {
+                            self.favorites_folder = workspace.favorites_folder;
                         }
-                        for team in &mut teams {
-                            if (delta || self.channels_loaded.contains(&team.id))
-                                && let Some(old) = self.teams.iter().find(|t| t.id == team.id)
-                            {
-                                for channel in &old.channels {
-                                    if !team.channels.iter().any(|c| c.id == channel.id)
-                                        && !workspace.removed.contains(&channel.id)
-                                    {
-                                        team.channels.push(channel.clone());
-                                    }
-                                }
-                                if delta {
-                                    for (key, value) in &old.extra {
-                                        team.extra
-                                            .entry(key.clone())
-                                            .or_insert_with(|| value.clone());
-                                    }
-                                }
-                            }
-                            if delta {
-                                team.channels.retain(|c| !workspace.removed.contains(&c.id));
-                                for channel in workspace
-                                    .loose_channels
-                                    .iter()
-                                    .filter(|c| c.parent_team_id == team.id)
-                                {
-                                    match team.channels.iter_mut().find(|c| c.id == channel.id) {
-                                        Some(known) => *known = channel.clone(),
-                                        None => team.channels.push(channel.clone()),
-                                    }
-                                }
-                            }
-                            normalize_team(team);
+                        if !workspace.favorite_order.is_empty() {
+                            self.pinned_order = workspace.favorite_order;
                         }
-                        *self.teams = teams;
+                        if !delta || workspace.sync_token.is_some() {
+                            self.csa_sync_token = workspace.sync_token;
+                        }
+                        // A delta only says what changed: what it leaves out stays as it was.
                         if !delta {
+                            *self.notice = workspace.warning;
+                            *self.teams_problem = workspace.teams_problem;
                             *self.more_chats = workspace.more_chats;
                         }
                         self.initialize_team_list(workspace.team_order);
@@ -3001,6 +2920,91 @@ fn workspace(mut startup: Startup) -> Workspace {
         removed,
         loose_channels,
     }
+}
+/// The chats a load leaves listed: each keeps a newer last message seen since, and a delta or partial load keeps those it omits.
+fn merge_chats(old: &[Conversation], workspace: &mut Workspace) -> Vec<Conversation> {
+    let mut chats = std::mem::take(&mut workspace.chats);
+    // Indexed once: hundreds of chats with many members each on large tenants.
+    let known: HashMap<&str, &Conversation> =
+        old.iter().rev().map(|c| (c.id.as_str(), c)).collect();
+    for chat in &mut chats {
+        if let Some(old) = known.get(chat.id.as_str())
+            && let Some(message) = &old.last_message
+            && conversations::message_time(message)
+                > chat
+                    .last_message
+                    .as_ref()
+                    .and_then(conversations::message_time)
+        {
+            conversations::update_last_message(chat, message);
+            // Its read state goes with that newer message (unread from a push).
+            if old.is_read.is_some() {
+                chat.is_read = old.is_read;
+            }
+        }
+    }
+    if workspace.more_chats || workspace.delta {
+        let fresh: HashSet<&str> = chats.iter().map(|c| c.id.as_str()).collect();
+        let older: Vec<Conversation> = old
+            .iter()
+            .filter(|old| !fresh.contains(old.id.as_str()) && !workspace.removed.contains(&old.id))
+            .cloned()
+            .collect();
+        chats.extend(older);
+    }
+    chats
+}
+/// The teams a load leaves listed; channels are only ever added to a known team, as CSA can omit a private one.
+fn merge_teams(
+    old: &[Team],
+    channels_loaded: &HashSet<String>,
+    workspace: &mut Workspace,
+) -> Vec<Team> {
+    let delta = workspace.delta;
+    let mut teams = std::mem::take(&mut workspace.teams);
+    let removed = &workspace.removed;
+    if !workspace.teams_complete {
+        for old in old {
+            if !teams.iter().any(|t| t.id == old.id) && !removed.contains(&old.id) {
+                teams.push(old.clone());
+            }
+        }
+    }
+    for team in &mut teams {
+        if (delta || channels_loaded.contains(&team.id))
+            && let Some(old) = old.iter().find(|t| t.id == team.id)
+        {
+            for channel in &old.channels {
+                if !team.channels.iter().any(|c| c.id == channel.id)
+                    && !removed.contains(&channel.id)
+                {
+                    team.channels.push(channel.clone());
+                }
+            }
+            if delta {
+                for (key, value) in &old.extra {
+                    team.extra
+                        .entry(key.clone())
+                        .or_insert_with(|| value.clone());
+                }
+            }
+        }
+        if delta {
+            team.channels.retain(|c| !removed.contains(&c.id));
+            for channel in workspace
+                .loose_channels
+                .iter()
+                .filter(|c| c.parent_team_id == team.id)
+            {
+                match team.channels.iter_mut().find(|c| c.id == channel.id) {
+                    Some(known) => *known = channel.clone(),
+                    None => team.channels.push(channel.clone()),
+                }
+            }
+        }
+        normalize_team(team);
+    }
+    teams
 }
 /// The chat already gathering exactly these people, which Teams reopens; group rosters must be complete to avoid chance matches.
 fn existing_chat(
