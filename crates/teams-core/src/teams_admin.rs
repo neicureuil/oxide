@@ -263,7 +263,7 @@ impl App {
                             team: team.clone(),
                             channel,
                         }));
-                        Task::batch([self.load_workspace(), select])
+                        Task::batch([self.reload_teams(), select])
                     }
                     Err(e) => {
                         self.teams_admin.error =
@@ -584,8 +584,28 @@ impl App {
             })),
         ])
     }
+    /// The group and `pictureETag` of a joined team by its id, or of a gallery team by its group.
+    pub(crate) fn team_picture(&self, id: &str) -> Option<(String, String)> {
+        if let Some(team) = self.teams.iter().find(|t| t.id == id) {
+            let etag = team
+                .extra
+                .get("pictureETag")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            return Some((team.group_id()?.to_owned(), etag.to_owned()));
+        }
+        self.teams_admin
+            .gallery
+            .as_ref()?
+            .teams
+            .iter()
+            .any(|t| t.group_id == id)
+            .then(|| (id.to_owned(), String::new()))
+    }
+    /// Starts the lists clean: a delta may not report a team just joined or left.
     fn reload_teams(&mut self) -> Task<Msg> {
         *self.loading_workspace = false;
+        self.csa_sync_token = None;
         self.load_workspace()
     }
     pub(crate) fn refresh_teams_admin_view(&mut self) {

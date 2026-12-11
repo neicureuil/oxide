@@ -226,6 +226,14 @@ pub(crate) struct Workspace {
     preferences: Option<serde_json::Value>,
     users: Vec<Person>,
     warning: Option<String>,
+    /// Token of the next delta; none after a load with warnings, so the next one starts clean.
+    sync_token: Option<String>,
+    /// Only what changed since the last load (`startupdelta`), to merge into the lists.
+    delta: bool,
+    /// Chats now hidden, and teams or channels deleted: a delta drops them from the lists.
+    removed: HashSet<String>,
+    /// Channels whose team is not in this load: a delta puts them in the team already listed.
+    loose_channels: Vec<Channel>,
 }
 #[derive(Default)]
 pub(crate) struct NewChat {
@@ -337,6 +345,8 @@ pub(crate) struct App {
     last_channel: Option<(String, String)>,
     conv: ConversationState,
     chat_cursor: Option<String>,
+    /// CSA `metadata.syncToken`: the next chat and team list load asks only for what changed since.
+    csa_sync_token: Option<String>,
     more_chats: Tracked<bool, { feeds::SHELL_SIDEBAR }>,
     loading_workspace: Tracked<bool, { feeds::SHELL }>,
     ticks: u32,
@@ -565,6 +575,7 @@ impl App {
             last_channel: None,
             conv: ConversationState::default(),
             chat_cursor: None,
+            csa_sync_token: None,
             more_chats: Tracked::new(false),
             loading_workspace: Tracked::new(false),
             ticks: 0,
@@ -839,6 +850,7 @@ impl App {
             last_channel: _,
             conv,
             chat_cursor: _,
+            csa_sync_token: _,
             more_chats,
             loading_workspace,
             ticks: _,
@@ -1059,6 +1071,7 @@ impl App {
         self.channels_loaded.clear();
         self.channel_errors.clear();
         self.members_errors.clear();
+        self.csa_sync_token = None;
         Task::batch([
             self.load_workspace(),
             self.load_feed(false),
@@ -1305,6 +1318,7 @@ impl App {
                 match result {
                     Ok(auth) => {
                         self.generation += 1;
+                        self.csa_sync_token = None;
                         *self.me = auth.user_id().to_owned();
                         *self.display_name = auth.display_name().to_owned();
                         self.saved_auth = Some(auth.clone());
@@ -1545,15 +1559,23 @@ impl App {
                             self.preferences_loaded(preferences);
                             self.receipts_preferences(preferences);
                         }
+                        let delta = workspace.delta;
                         if workspace.favorites.is_some() {
                             *self.favorites = workspace.favorites;
                         }
-                        self.favorites_folder = workspace.favorites_folder;
+                        if !delta || workspace.favorites_folder.is_some() {
+                            self.favorites_folder = workspace.favorites_folder;
+                        }
                         if !workspace.favorite_order.is_empty() {
                             self.pinned_order = workspace.favorite_order;
                         }
-                        *self.notice = workspace.warning;
-                        *self.teams_problem = workspace.teams_problem;
+                        if !delta {
+                            *self.notice = workspace.warning;
+                            *self.teams_problem = workspace.teams_problem;
+                        }
+                        if !delta || workspace.sync_token.is_some() {
+                            self.csa_sync_token = workspace.sync_token;
+                        }
                         Arc::make_mut(&mut self.profiles).extend(
                             workspace
                                 .users
@@ -1599,13 +1621,16 @@ impl App {
                             }
                             conversations::resolve_names_in(chat, &self.profiles, &mut by_case);
                         }
-                        if workspace.more_chats {
+                        if workspace.more_chats || delta {
                             let fresh: HashSet<&str> =
                                 chats.iter().map(|c| c.id.as_str()).collect();
                             let older: Vec<Conversation> = self
                                 .chats
                                 .iter()
-                                .filter(|old| !fresh.contains(old.id.as_str()))
+                                .filter(|old| {
+                                    !fresh.contains(old.id.as_str())
+                                        && !workspace.removed.contains(&old.id)
+                                })
                                 .cloned()
                                 .collect();
                             chats.extend(older);
@@ -1614,25 +1639,51 @@ impl App {
                         let mut teams = workspace.teams;
                         if !workspace.teams_complete {
                             for old in &*self.teams {
-                                if !teams.iter().any(|t| t.id == old.id) {
+                                if !teams.iter().any(|t| t.id == old.id)
+                                    && !workspace.removed.contains(&old.id)
+                                {
                                     teams.push(old.clone());
                                 }
                             }
                         }
                         for team in &mut teams {
-                            if self.channels_loaded.contains(&team.id)
+                            if (delta || self.channels_loaded.contains(&team.id))
                                 && let Some(old) = self.teams.iter().find(|t| t.id == team.id)
                             {
                                 for channel in &old.channels {
-                                    if !team.channels.iter().any(|c| c.id == channel.id) {
+                                    if !team.channels.iter().any(|c| c.id == channel.id)
+                                        && !workspace.removed.contains(&channel.id)
+                                    {
                                         team.channels.push(channel.clone());
+                                    }
+                                }
+                                if delta {
+                                    for (key, value) in &old.extra {
+                                        team.extra
+                                            .entry(key.clone())
+                                            .or_insert_with(|| value.clone());
+                                    }
+                                }
+                            }
+                            if delta {
+                                team.channels.retain(|c| !workspace.removed.contains(&c.id));
+                                for channel in workspace
+                                    .loose_channels
+                                    .iter()
+                                    .filter(|c| c.parent_team_id == team.id)
+                                {
+                                    match team.channels.iter_mut().find(|c| c.id == channel.id) {
+                                        Some(known) => *known = channel.clone(),
+                                        None => team.channels.push(channel.clone()),
                                     }
                                 }
                             }
                             normalize_team(team);
                         }
                         *self.teams = teams;
-                        *self.more_chats = workspace.more_chats;
+                        if !delta {
+                            *self.more_chats = workspace.more_chats;
+                        }
                         self.initialize_team_list(workspace.team_order);
                         if self.selected.is_none()
                             && let Some(chat) = self.chats.first()
@@ -2131,7 +2182,7 @@ impl App {
                 Task::perform(
                     async move {
                         let r = client
-                            .search_people(&query)
+                            .search_people_for(&query, teams_chat::PeoplePicker::NewChat)
                             .await
                             .map_err(|e| e.to_string());
                         (query, r)
@@ -2371,7 +2422,13 @@ impl App {
                 {
                     return task;
                 }
-                if let Some(mri) = self.avatar_mri(&id) {
+                if let Some((group, etag)) = self.team_picture(&id) {
+                    self.avatars
+                        .lock()
+                        .unwrap()
+                        .request_team(id, group, etag, name);
+                    self.mark(Parts::AVATARS);
+                } else if let Some(mri) = self.avatar_mri(&id) {
                     self.avatars.lock().unwrap().request(id, mri, name);
                     self.mark(Parts::AVATARS);
                 }
@@ -2648,9 +2705,16 @@ impl App {
         };
         *self.loading_workspace = true;
         let generation = self.generation;
-        Task::perform(load_workspace_data(client), move |r| {
-            Msg::WorkspaceLoaded(generation, r)
-        })
+        let sync_token = self.csa_sync_token.clone();
+        Task::perform(
+            async move {
+                match sync_token {
+                    Some(token) => load_workspace_delta(client, token).await,
+                    None => load_workspace_data(client).await,
+                }
+            },
+            move |r| Msg::WorkspaceLoaded(generation, r),
+        )
     }
     fn read_only(&self) -> bool {
         read_only(self.selected.as_ref(), &self.chats, &self.teams)
@@ -2679,6 +2743,17 @@ impl App {
                 .unwrap_or_else(|| t("core.app.channel").into()),
             None => t("core.app.welcome").into(),
         }
+    }
+}
+/// The web client's `startupdelta`: what changed since the token; any failure, a refused token included, starts clean again.
+async fn load_workspace_delta(client: Client, sync_token: String) -> Result<Workspace, CoreError> {
+    match client.startup_updates(&sync_token).await {
+        Ok(startup) => Ok(Workspace {
+            delta: true,
+            teams_complete: false,
+            ..workspace(startup)
+        }),
+        Err(_) => load_workspace_data(client).await,
     }
 }
 /// Fetch chats and teams independently: one malformed startup item must not hide teams.
@@ -2758,6 +2833,9 @@ async fn load_workspace_data(client: Client) -> Result<Workspace, CoreError> {
         .chats
         .retain(|c| conversations::is_private_chat(c, &result.teams));
     result.warning = (!warnings.is_empty()).then(|| warnings.join(" · "));
+    if result.warning.is_some() {
+        result.sync_token = None;
+    }
     Ok(result)
 }
 /// Redeems the authorization code of a sign-in that came back.
@@ -2830,16 +2908,37 @@ fn normalize_team(team: &mut Team) {
     });
 }
 fn workspace(mut startup: Startup) -> Workspace {
+    let mut loose_channels = Vec::new();
     for channel in startup.channels.drain(..) {
-        if let Some(team) = startup
+        match startup
             .teams
             .iter_mut()
             .find(|t| t.id == channel.parent_team_id)
-            && !team.channels.iter().any(|c| c.id == channel.id)
         {
-            team.channels.push(channel);
+            Some(team) if team.channels.iter().any(|c| c.id == channel.id) => {}
+            Some(team) => team.channels.push(channel),
+            None => loose_channels.push(channel),
         }
     }
+    let mut removed = HashSet::new();
+    for team in &startup.teams {
+        if team.is_deleted {
+            removed.insert(team.id.clone());
+        }
+        removed.extend(
+            team.channels
+                .iter()
+                .filter(|c| c.is_deleted)
+                .map(|c| c.id.clone()),
+        );
+    }
+    removed.extend(
+        loose_channels
+            .iter()
+            .filter(|c| c.is_deleted)
+            .map(|c| c.id.clone()),
+    );
+    loose_channels.retain(|c| !c.is_deleted);
     startup.teams.retain(|t| !t.is_deleted);
     for team in &mut startup.teams {
         normalize_team(team);
@@ -2864,16 +2963,22 @@ fn workspace(mut startup: Startup) -> Workspace {
             })
             .collect()
     });
+    let chats: Vec<Conversation> = startup
+        .chats
+        .iter()
+        .filter(|c| {
+            let shown =
+                c.visible_in_chat_list(favorites.as_ref().is_some_and(|ids| ids.contains(&c.id)));
+            if !shown {
+                removed.insert(c.id.clone());
+            }
+            shown
+        })
+        .map(|c| c.conversation())
+        .filter(|c| conversations::is_private_chat(c, &startup.teams))
+        .collect();
     Workspace {
-        chats: startup
-            .chats
-            .into_iter()
-            .filter(|c| {
-                c.visible_in_chat_list(favorites.as_ref().is_some_and(|ids| ids.contains(&c.id)))
-            })
-            .map(|c| c.conversation())
-            .filter(|c| conversations::is_private_chat(c, &startup.teams))
-            .collect(),
+        chats,
         favorites,
         favorites_folder,
         favorite_order: vec![],
@@ -2885,6 +2990,10 @@ fn workspace(mut startup: Startup) -> Workspace {
         preferences: None,
         users: startup.users,
         warning: None,
+        sync_token: startup.metadata.sync_token,
+        delta: false,
+        removed,
+        loose_channels,
     }
 }
 /// The chat already gathering exactly these people, which Teams reopens; group rosters must be complete to avoid chance matches.

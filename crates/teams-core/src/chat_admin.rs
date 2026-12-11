@@ -261,7 +261,7 @@ impl App {
                 Task::perform(
                     async move {
                         let r = client
-                            .search_people(&query)
+                            .search_people_for(&query, teams_chat::PeoplePicker::AddToChat)
                             .await
                             .map_err(|e| e.to_string());
                         (query, r)

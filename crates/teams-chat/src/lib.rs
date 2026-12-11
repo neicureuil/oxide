@@ -35,7 +35,7 @@ pub use notifications::{
     PartialChannelSettings,
 };
 pub use ooo::{AutomaticReplies, ExternalAudience, RepliesStatus};
-pub use people::Person;
+pub use people::{PeoplePicker, Person};
 pub use presence::{ChosenAvailability, NOTE_LIMIT as STATUS_NOTE_LIMIT, Presence};
 pub use reactions::Reaction;
 pub use search::{MessageHit, SearchFilters, SearchIn, SearchPage};

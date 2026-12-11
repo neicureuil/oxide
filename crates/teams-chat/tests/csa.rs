@@ -1,7 +1,7 @@
 use serde_json::json;
 use std::sync::Arc;
 use teams_auth::{Service, StaticAuthenticator};
-use teams_chat::{ChatClient, Person};
+use teams_chat::{ChatClient, PeoplePicker, Person};
 use url::Url;
 use wiremock::matchers::{body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -10,6 +10,7 @@ fn client(server: &MockServer) -> ChatClient<StaticAuthenticator> {
     let auth = StaticAuthenticator::new()
         .with_service(Service::Csa, base.clone())
         .with_service(Service::ChatService, base.clone())
+        .with_service(Service::SubstrateSearch, base.clone())
         .with_service(Service::MiddleTier, base);
     ChatClient::new(Arc::new(auth))
 }
@@ -34,6 +35,24 @@ async fn startup_reads_real_csa_shapes_and_separate_channel_metadata() {
         Some("2026-10-14T12:00:00Z")
     );
     assert_eq!(data.teams[0].channels[0].display_name, "Général");
+}
+#[tokio::test]
+async fn startup_updates_send_the_sync_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/base/api/v3/teams/users/me/updates"))
+        .and(query_param("supportsSliceItems", "true"))
+        .and(header("x-ms-synctoken", "cursor"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"chats":[{"id":"changed"}],"metadata":{"syncToken":"next"}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let data = client(&server).startup_updates("cursor").await.unwrap();
+    assert_eq!(data.chats[0].id, "changed");
+    assert_eq!(data.metadata.sync_token.as_deref(), Some("next"));
 }
 #[tokio::test]
 async fn channel_posts_and_replies_encode_ids_and_use_header_cursor() {
@@ -88,6 +107,54 @@ async fn creating_private_chat_uses_unique_roster_and_location_not_body() {
     );
 }
 #[tokio::test]
+async fn people_picker_asks_3s_first_then_search_v2() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/base/search/api/v1/suggestions"))
+        .and(query_param("scenario", "peoplepicker.addToChat"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Groups":[{"Suggestions":[
+            {"EntityType":"People","MRI":"8:orgid:bob","DisplayName":"Bob","EmailAddresses":["bob@x.com"]},
+            {"EntityType":"People","ExternalDirectoryObjectId":"c0","DisplayName":"Carol"}]}]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/base/search/api/v1/suggestions"))
+        .and(query_param("scenario", "peoplepicker.newChat"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Groups":[]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/base/beta/users/searchV2"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"value":[{"mri":"8:orgid:alice","displayName":"Alice"}]})),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let c = client(&server);
+    let people = c
+        .search_people_for("bo", PeoplePicker::AddToChat)
+        .await
+        .unwrap();
+    assert_eq!(people[0].mri, "8:orgid:bob");
+    assert_eq!(people[0].email, "bob@x.com");
+    assert_eq!(people[1].mri, "8:orgid:c0");
+    // No one on 3S, or an email address: searchV2, as the web client.
+    let people = c
+        .search_people_for("al", PeoplePicker::NewChat)
+        .await
+        .unwrap();
+    assert_eq!(people[0].name(), "Alice");
+    let people = c
+        .search_people_for("al@x.com", PeoplePicker::NewChat)
+        .await
+        .unwrap();
+    assert_eq!(people[0].name(), "Alice");
+}
+#[tokio::test]
 async fn people_picker_posts_json_string_and_chats_use_query_continuation() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -130,6 +197,7 @@ async fn teams_and_channel_types_choose_the_correct_posts_endpoint_and_read_head
         .await;
     for (version, id) in [
         (1, "standard"),
+        (1, "untyped"),
         (2, "general"),
         (2, "private"),
         (2, "shared"),
@@ -151,6 +219,7 @@ async fn teams_and_channel_types_choose_the_correct_posts_endpoint_and_read_head
     assert!(client.teams().await.unwrap()[0].is_archived);
     for (id, kind, general) in [
         ("standard", "Standard", false),
+        ("untyped", "", false),
         ("general", "Standard", true),
         ("private", "Private", false),
         ("shared", "Shared", false),

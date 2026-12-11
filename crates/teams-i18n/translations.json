@@ -331,6 +331,10 @@
     "fr": "Curseur de pagination invalide.",
     "en": "Invalid paging cursor."
   },
+  "chat.csa.invalid_sync_token": {
+    "fr": "Jeton de synchronisation invalide.",
+    "en": "Invalid sync token."
+  },
   "chat.csa.profile_picture_is_too_large": {
     "fr": "Photo de profil trop volumineuse.",
     "en": "Profile picture is too large."
@@ -1296,8 +1300,8 @@
     "en": "This app needs to be set up in your browser."
   },
   "core.extensions.needs_sign_in": {
-    "fr": "Connectez-vous à cette application dans votre navigateur, puis réessayez.",
-    "en": "Sign in to this app in your browser, then try again."
+    "fr": "Connectez-vous à cette application dans votre navigateur. Si la page affiche un code, saisissez-le ici ; sinon, réessayez.",
+    "en": "Sign in to this app in your browser. If the page shows a code, enter it here; otherwise, try again."
   },
   "core.extensions.open": {
     "fr": "Ouvrir",
@@ -4290,6 +4294,14 @@
   "ui.extensions.via": {
     "fr": "via {app}",
     "en": "via {app}"
+  },
+  "ui.extensions.sign_in_code": {
+    "fr": "Code de connexion",
+    "en": "Sign-in code"
+  },
+  "ui.extensions.continue": {
+    "fr": "Continuer",
+    "en": "Continue"
   },
   "ui.extensions.remove_card": {
     "fr": "Retirer la carte",

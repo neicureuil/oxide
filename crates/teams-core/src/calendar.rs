@@ -826,7 +826,10 @@ impl CalendarState {
                         return Task::perform(
                             async move {
                                 client
-                                    .search_people(&query)
+                                    .search_people_for(
+                                        &query,
+                                        teams_chat::PeoplePicker::AddToMeeting,
+                                    )
                                     .await
                                     .map_err(|e| e.to_string())
                             },

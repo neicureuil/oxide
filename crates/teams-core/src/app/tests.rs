@@ -1354,6 +1354,61 @@ fn general_channels_and_loaded_channels_survive_partial_startup() {
     app.teams[0].is_archived = true;
     assert!(app.read_only());
 }
+#[test]
+fn a_team_avatar_asks_for_its_group_picture() {
+    let mut app = App::empty();
+    app.teams.push(
+        serde_json::from_value(
+            serde_json::json!({"id":"19:t@thread.tacv2","displayName":"T",
+            "teamSiteInformation":{"groupId":"g1"},"pictureETag":"e1"}),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        app.team_picture("19:t@thread.tacv2"),
+        Some(("g1".into(), "e1".into()))
+    );
+    assert_eq!(app.team_picture("8:orgid:a"), None);
+}
+#[test]
+fn startup_delta_merges_into_the_lists_and_keeps_its_token() {
+    let mut app = App::empty();
+    let full = workspace(
+        serde_json::from_value(serde_json::json!({
+            "chats":[{"id":"19:a@thread.v2","title":"A"},{"id":"19:b@thread.v2","title":"B"}],
+            "teams":[{"id":"t1","displayName":"T1","channels":[{"id":"c1","displayName":"C1"},{"id":"c2","displayName":"C2"}]},
+                     {"id":"t2","displayName":"T2"}],
+            "metadata":{"syncToken":"first"}
+        }))
+        .unwrap(),
+    );
+    let _ = app.update(Msg::WorkspaceLoaded(0, Ok(full)));
+    assert_eq!(app.csa_sync_token.as_deref(), Some("first"));
+    let delta = Workspace {
+        delta: true,
+        teams_complete: false,
+        ..workspace(
+            serde_json::from_value(serde_json::json!({
+                "chats":[{"id":"19:b@thread.v2","isConversationDeleted":true},{"id":"19:c@thread.v2","title":"C"}],
+                "teams":[{"id":"t2","isDeleted":true}],
+                "channels":[{"id":"c2","parentTeamId":"t1","isDeleted":true},{"id":"c3","parentTeamId":"t1","displayName":"C3"}],
+                "metadata":{"syncToken":"second"}
+            }))
+            .unwrap(),
+        )
+    };
+    let _ = app.update(Msg::WorkspaceLoaded(0, Ok(delta)));
+    let chats: HashSet<&str> = app.chats.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(chats, HashSet::from(["19:a@thread.v2", "19:c@thread.v2"]));
+    assert_eq!(app.teams.len(), 1);
+    let channels: Vec<&str> = app.teams[0]
+        .channels
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    assert!(channels.contains(&"c1") && channels.contains(&"c3") && !channels.contains(&"c2"));
+    assert_eq!(app.csa_sync_token.as_deref(), Some("second"));
+}
 #[tokio::test]
 async fn demo_reactions_work_on_private_messages_channel_posts_and_replies() {
     let addr = mock::spawn();
