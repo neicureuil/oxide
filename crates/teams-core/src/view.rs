@@ -1126,8 +1126,15 @@ impl App {
             .collect();
         // The key parses dates: compute it once per chat, not once per comparison.
         chats.sort_by_cached_key(|c| {
+            let favorite = self.is_favorite(c);
+            // Favorites keep the order the user gave them, unless their folder sorts by date.
+            let place = (favorite && !self.favorites_by_date)
+                .then(|| self.pinned_order.iter().position(|id| id == &c.id))
+                .flatten()
+                .unwrap_or(usize::MAX);
             (
-                std::cmp::Reverse(self.is_favorite(c)),
+                std::cmp::Reverse(favorite),
+                place,
                 std::cmp::Reverse(conversations::last_message_time(c)),
             )
         });
@@ -2979,6 +2986,28 @@ mod sidebar_tests {
         assert!(rows.iter().find(|c| c.id == "favorite").unwrap().pinned);
         assert!(rows.iter().find(|c| c.id == "later").unwrap().pinned);
         assert!(!rows.iter().find(|c| c.id == "legacy").unwrap().pinned);
+    }
+
+    #[test]
+    fn favorites_keep_the_folders_order_unless_it_sorts_by_date() {
+        for (sort, expected) in [("UserDefinedCustomOrder", ["old", "new", "other"]), ("MostRecent", ["new", "old", "other"])] {
+            let startup: Startup = serde_json::from_value(json!({
+                "chats": [],
+                "conversationFolders": {"folderHierarchyVersion": 1, "conversationFolders": [
+                    {"id": "fav", "folderType": "Favorites", "sortType": sort, "conversationFolderItems": [
+                        {"conversationId": "old"}, {"conversationId": "new"}]}]}
+            }))
+            .unwrap();
+            let mut app = App::empty();
+            let _ = app.update(Msg::WorkspaceLoaded(0, Ok(workspace(startup))));
+            *app.chats = vec![
+                chat("other", "2026-10-15T12:00:00Z"),
+                chat("new", "2026-10-15T11:00:00Z"),
+                chat("old", "2026-10-15T09:00:00Z"),
+            ];
+            let order: Vec<String> = app.sidebar().chats.into_iter().map(|c| c.id).collect();
+            assert_eq!(order, expected, "{sort}");
+        }
     }
 
     #[test]

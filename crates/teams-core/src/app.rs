@@ -217,8 +217,9 @@ pub(crate) struct Workspace {
     chats: Vec<Conversation>,
     favorites: Option<HashSet<String>>,
     favorites_folder: Option<(String, i64)>,
-    /// Pins of the `favorites` user property, in order, when there is no folder.
+    /// Favorites in the user's order, from the folder or the `favorites` user property.
     favorite_order: Vec<String>,
+    favorites_by_date: bool,
     teams: Vec<Team>,
     more_chats: bool,
     teams_complete: bool,
@@ -276,8 +277,10 @@ pub(crate) struct App {
     card_states: Tracked<HashMap<(String, u32), CardState>, { feeds::MESSAGES }>,
     /// The CSA "Favorites" folder (id, hierarchy version), where pins go when it exists.
     favorites_folder: Option<(String, i64)>,
-    /// Pinned chats in the order they were pinned, for the `favorites` property.
+    /// Favorites in the user's order: the folder's items, or the order they were pinned.
     pinned_order: Vec<String>,
+    /// The Favorites folder is sorted by its latest messages rather than by the user.
+    favorites_by_date: bool,
     /// Chats hidden from this app, with when: they come back with a newer message.
     hidden_chats: Tracked<HashMap<String, i64>, { feeds::SHELL_SIDEBAR }>,
     /// Marked unread by hand: reading the open feed does not mark them read again.
@@ -535,6 +538,7 @@ impl App {
             card_states: Default::default(),
             favorites_folder: None,
             pinned_order: vec![],
+            favorites_by_date: false,
             hidden_chats: Default::default(),
             kept_unread: HashSet::new(),
             read_pending: HashMap::new(),
@@ -811,6 +815,7 @@ impl App {
             card_states,
             favorites_folder: _,
             pinned_order: _,
+            favorites_by_date: _,
             hidden_chats,
             kept_unread: _,
             read_pending: _,
@@ -1611,6 +1616,7 @@ impl App {
                         }
                         if !delta || workspace.favorites_folder.is_some() {
                             self.favorites_folder = workspace.favorites_folder;
+                            self.favorites_by_date = workspace.favorites_by_date;
                         }
                         if !workspace.favorite_order.is_empty() {
                             self.pinned_order = workspace.favorite_order;
@@ -2866,13 +2872,18 @@ fn workspace(mut startup: Startup) -> Workspace {
     for team in &mut startup.teams {
         normalize_team(team);
     }
-    let favorites_folder = startup.conversation_folders.as_ref().and_then(|folders| {
-        let folder = folders
+    let folder = startup.conversation_folders.as_ref().and_then(|folders| {
+        folders
             .conversation_folders
             .iter()
-            .find(|f| !f.is_deleted && f.folder_type == "Favorites" && !f.id.is_empty())?;
-        Some((folder.id.clone(), folders.folder_hierarchy_version?))
+            .find(|f| !f.is_deleted && f.folder_type == "Favorites" && !f.id.is_empty())
     });
+    let favorites_folder = folder.zip(startup.conversation_folders.as_ref())
+        .and_then(|(folder, folders)| Some((folder.id.clone(), folders.folder_hierarchy_version?)));
+    let favorites_by_date = folder.is_some_and(|f| f.sort_type == "MostRecent");
+    let favorite_order: Vec<String> = folder
+        .map(|f| f.conversation_folder_items.iter().map(|i| i.conversation_id.clone()).collect())
+        .unwrap_or_default();
     let favorites: Option<HashSet<String>> = startup.conversation_folders.map(|folders| {
         folders
             .conversation_folders
@@ -2899,7 +2910,8 @@ fn workspace(mut startup: Startup) -> Workspace {
         chats,
         favorites,
         favorites_folder,
-        favorite_order: vec![],
+        favorite_order,
+        favorites_by_date,
         teams: startup.teams,
         more_chats: startup.metadata.is_partial_data,
         teams_complete: !startup.metadata.is_partial_data,

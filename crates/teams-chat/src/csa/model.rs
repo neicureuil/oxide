@@ -34,6 +34,9 @@ pub struct ConversationFolders {
 pub struct ConversationFolder {
     #[serde(default, deserialize_with = "null_default")]
     pub id: String,
+    /// `UserDefinedCustomOrder` (the items' order), `MostRecent` or `NameAlphabetical`.
+    #[serde(default, deserialize_with = "null_default")]
+    pub sort_type: String,
     #[serde(default, deserialize_with = "null_default")]
     pub folder_type: String,
     #[serde(default, deserialize_with = "null_default")]
