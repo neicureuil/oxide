@@ -8,6 +8,7 @@ use teams_i18n::{t, tf};
 
 use crate::MeetingCoordinates;
 use crate::callbacks::{IncomingCall, Scope};
+use crate::microphone::{Microphone, MuteChange, ServerChange};
 use crate::payload::{self, Callbacks, Local, Media, Target};
 
 /// Delays of `csaTimeoutConfiguration`.
@@ -361,18 +362,7 @@ pub struct CallSession {
     roster_versions: BTreeMap<String, i64>,
     /// `sequenceNumber` of the latest full roster: older deltas are stale.
     full_roster_sequence: Option<i64>,
-    pub muted: bool,
-    /// The service mutes our microphone (`serverMuted` on our audio stream).
-    server_muted: bool,
-    /// Muted by the service rather than by us: unmuted when it lifts the mute.
-    muted_by_server: bool,
-    /// We asked the service to lift its mute: unmuted, and told, once it does.
-    unmute_requested: bool,
-    /// Microphone state the service last heard of (`None`: unknown), and the `endpointStateSequenceNumber` it came with.
-    announced_mute: Option<bool>,
-    endpoint_sequence: u64,
-    /// The join (or attach) was answered: endpoint state updates can go.
-    joined: bool,
+    pub mic: Microphone,
     /// The establishment timer runs; only the latest of `establish_timers` armed counts.
     establishing: bool,
     establish_timers: u32,
@@ -459,13 +449,7 @@ impl CallSession {
             roster: BTreeMap::new(),
             roster_versions: BTreeMap::new(),
             full_roster_sequence: None,
-            muted: false,
-            server_muted: false,
-            muted_by_server: false,
-            unmute_requested: false,
-            announced_mute: Some(false),
-            endpoint_sequence: 0,
-            joined: false,
+            mic: Microphone::new(false),
             establishing: false,
             establish_timers: 0,
             keeping_alive: false,
@@ -564,11 +548,11 @@ impl CallSession {
             }
             CallKind::Incoming(_) => unreachable!("incoming calls attach instead"),
         };
-        // `configureEndpointStateForStartOrJoin`: joining muted says so at once.
-        if self.muted && self.media.is_some() {
-            body["endpointState"] = payload::endpoint_state(true, self.endpoint_sequence);
+        if let Some(state) = self.mic.join_state()
+            && self.media.is_some()
+        {
+            body["endpointState"] = state;
         }
-        self.announced_mute = Some(self.muted);
         let op = if self.redirects > 0 {
             Op::Redirected(self.redirects)
         } else if matches!(self.kind, CallKind::Outgoing { .. }) {
@@ -813,9 +797,11 @@ impl CallSession {
             })
             .collect();
         if !audio.is_empty() {
-            self.server_muted = audio
-                .iter()
-                .any(|m| m.get("serverMuted").and_then(Value::as_bool) == Some(true));
+            self.mic.set_server_muted(
+                audio
+                    .iter()
+                    .any(|m| m.get("serverMuted").and_then(Value::as_bool) == Some(true)),
+            );
         }
     }
 
@@ -947,7 +933,7 @@ impl CallSession {
 
     /// Once the join (or attach) is answered: keep-alive, then what was asked meanwhile (`startOrJoinConvResponseReceived`).
     fn conversation_joined(&mut self) -> Vec<Command> {
-        self.joined = true;
+        self.mic.joined();
         let mut commands = Vec::new();
         if !self.keeping_alive {
             self.keeping_alive = true;
@@ -964,9 +950,8 @@ impl CallSession {
 
     /// `muteUnmute`: mute here and tell the service; while it mutes us, ask it to lift the mute instead.
     fn set_muted(&mut self, muted: bool) -> Vec<Command> {
-        if !muted && self.server_muted && self.phase != Phase::Lobby {
-            self.unmute_requested = true;
-            return match self.link("unmute").map(str::to_owned) {
+        match self.mic.set(muted, self.phase == Phase::Lobby) {
+            MuteChange::AskUnmute => match self.link("unmute").map(str::to_owned) {
                 Some(url) => vec![Self::http(
                     Op::Unmute,
                     Method::POST,
@@ -974,27 +959,24 @@ impl CallSession {
                     payload::unmute(&self.local),
                 )],
                 None => Vec::new(),
-            };
+            },
+            MuteChange::Local => {
+                let mut commands = vec![Command::LocalMute(muted)];
+                commands.extend(self.update_endpoint_state());
+                commands
+            }
         }
-        self.muted = muted;
-        self.muted_by_server = false;
-        self.unmute_requested = false;
-        let mut commands = vec![Command::LocalMute(muted)];
-        commands.extend(self.update_endpoint_state());
-        commands
     }
 
     /// `updateEndpointState` with our microphone state, once the join is answered and when it changed.
     fn update_endpoint_state(&mut self) -> Vec<Command> {
-        if !self.joined || self.announced_mute == Some(self.muted) {
+        if !self.mic.needs_announcing() {
             return Vec::new();
         }
         let Some(url) = self.link("updateEndpointState").map(str::to_owned) else {
             return Vec::new();
         };
-        self.endpoint_sequence += 1;
-        self.announced_mute = Some(self.muted);
-        let state = payload::endpoint_state(self.muted, self.endpoint_sequence);
+        let state = self.mic.announce();
         vec![Self::http(
             Op::EndpointState,
             Method::POST,
@@ -1003,25 +985,19 @@ impl CallSession {
         )]
     }
 
-    /// `handleServerMutedState`: follow the service muting us, and lifting it when it muted us or we asked.
+    /// `handleServerMutedState`: the service's mute applied here, announced once lifted at our request.
     fn follow_server_mute(&mut self) -> Vec<Command> {
-        if self.server_muted && !self.muted {
-            self.muted = true;
-            self.muted_by_server = true;
-            return vec![Command::LocalMute(true)];
+        match self.mic.follow_server() {
+            None => Vec::new(),
+            Some(ServerChange::Muted) => vec![Command::LocalMute(true)],
+            Some(ServerChange::Lifted { announce }) => {
+                let mut commands = vec![Command::LocalMute(false)];
+                if announce {
+                    commands.extend(self.update_endpoint_state());
+                }
+                commands
+            }
         }
-        if self.server_muted || !(self.muted_by_server || self.unmute_requested) {
-            return Vec::new();
-        }
-        let asked = self.unmute_requested;
-        self.muted = false;
-        self.muted_by_server = false;
-        self.unmute_requested = false;
-        let mut commands = vec![Command::LocalMute(false)];
-        if asked {
-            commands.extend(self.update_endpoint_state());
-        }
-        commands
     }
 
     /// `handleSelfUnmuteUpdatedInfo`: the answer to our unmute request may already lift the mute.
@@ -1039,7 +1015,7 @@ impl CallSession {
                 && leg.get("reason").and_then(Value::as_str) == Some("success")
         });
         if lifted {
-            self.server_muted = false;
+            self.mic.set_server_muted(false);
         }
         self.follow_server_mute()
     }
@@ -1686,9 +1662,8 @@ impl CallSession {
                 self.end(reason)
             }
             (Op::EndpointState, Ok(_)) => Vec::new(),
-            // The service may not know our state: the next change tells it again.
             (Op::EndpointState, Err(_)) => {
-                self.announced_mute = None;
+                self.mic.announce_failed();
                 Vec::new()
             }
             (Op::Unmute, Ok(body)) => self.unmute_answered(&body),
@@ -3455,7 +3430,7 @@ mod tests {
             screen: false,
             content: payload::media_content("offer"),
         }));
-        session.muted = true;
+        session.mic = Microphone::new(true);
         let commands = session.handle(Input::Begin);
         let Command::Http { body, .. } = &commands[0] else {
             panic!()
@@ -3503,13 +3478,16 @@ mod tests {
             own_endpoint(&mut session, server_muted.clone()),
             [Command::LocalMute(true)]
         );
-        assert!(session.muted);
+        assert!(session.mic.muted());
         let commands = session.handle(Input::SetMuted(false));
         assert!(
             matches!(&commands[..], [Command::Http { op: Op::Unmute, url, body, .. }]
             if url == "https://conv.example/c1/unmute" && body["mediaTypes"] == json!(["audio"]))
         );
-        assert!(session.muted, "still muted until the service lifts it");
+        assert!(
+            session.mic.muted(),
+            "still muted until the service lifts it"
+        );
         let commands = session.handle(Input::Response(
             Op::Unmute,
             Ok(json!({"info": {"8:orgid:me": [{"participantId": "p", "reason": "success"}]}})),

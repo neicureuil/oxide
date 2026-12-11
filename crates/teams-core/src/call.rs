@@ -3,6 +3,7 @@ use super::*;
 use super::me::CallPresence;
 use serde_json::Value;
 use teams_calling::client::ConversationClient;
+use teams_calling::microphone::Microphone;
 use teams_calling::payload::{self, Callbacks, Local, Media, Target};
 use teams_calling::session::{
     CallKind, CallSession, Command, EndReason, Input, Op, Phase, RecorderState, Recording, Timer,
@@ -1351,7 +1352,7 @@ impl App {
                     service,
                 );
                 session.replace_other_devices = call.replace_other_devices;
-                session.muted = call.muted;
+                session.mic = Microphone::new(call.muted);
                 let Some(active) = self.call.active.as_mut() else {
                     return Task::none();
                 };

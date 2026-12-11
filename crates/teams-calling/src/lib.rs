@@ -7,6 +7,7 @@ pub mod driver;
 pub mod history;
 mod http;
 pub mod meeting_link;
+pub mod microphone;
 pub mod payload;
 pub mod sdp;
 pub mod session;
