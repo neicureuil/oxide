@@ -2877,28 +2877,19 @@ fn workspace(mut startup: Startup) -> Workspace {
         folders
             .conversation_folders
             .iter()
-            .find(|f| !f.is_deleted && f.folder_type == "Favorites" && !f.id.is_empty())
+            .find(|f| !f.is_deleted && f.folder_type == "Favorites")
     });
     let favorites_folder = folder
+        .filter(|f| !f.id.is_empty())
         .zip(folders.and_then(|f| f.folder_hierarchy_version))
         .map(|(folder, version)| (folder.id.clone(), version));
     let favorites_by_date = folder.is_some_and(|f| f.sort_type == "MostRecent");
     let favorite_order: Vec<String> = folder
         .map(|f| f.conversation_folder_items.iter().map(|i| i.conversation_id.clone()).collect())
         .unwrap_or_default();
-    let favorites: Option<HashSet<String>> = startup.conversation_folders.map(|folders| {
-        folders
-            .conversation_folders
-            .into_iter()
-            .filter(|folder| !folder.is_deleted && folder.folder_type == "Favorites")
-            .flat_map(|folder| {
-                folder
-                    .conversation_folder_items
-                    .into_iter()
-                    .map(|item| item.conversation_id)
-            })
-            .collect()
-    });
+    // A delta lists only the folders that changed: without the Favorites folder, the pins stay as they were.
+    let favorites: Option<HashSet<String>> =
+        folder.map(|_| favorite_order.iter().cloned().collect());
     let (shown, hidden): (Vec<_>, Vec<_>) = startup.chats.iter().partition(|c| {
         c.visible_in_chat_list(favorites.as_ref().is_some_and(|ids| ids.contains(&c.id)))
     });
