@@ -349,6 +349,8 @@ async fn reports_the_activity_twice_with_a_growing_correlation_vector_and_renews
     let timing = Timing {
         user_activity_resend: Duration::from_millis(100),
         user_activity_timeout: Duration::from_millis(300),
+        // Pings unanswered too would end the connection at the same moment.
+        ping_interval: Duration::from_secs(5),
         ..fast()
     };
     let mut h = start_messaging(timing, false).await;
