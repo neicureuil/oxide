@@ -585,7 +585,7 @@ impl App {
         ])
     }
     /// The group and `pictureETag` of a joined team by its id, or of a gallery team by its group.
-    pub(crate) fn team_picture(&self, id: &str) -> Option<(String, String)> {
+    pub(crate) fn team_picture_source(&self, id: &str) -> Option<(String, String)> {
         if let Some(team) = self.teams.iter().find(|t| t.id == id) {
             let etag = team
                 .extra

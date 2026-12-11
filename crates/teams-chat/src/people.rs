@@ -2,7 +2,7 @@
 use crate::path::enc;
 use crate::service::{decode_csa, decode_value_list};
 use crate::{ChatClient, Error};
-use http::{HeaderMap, HeaderValue, Method};
+use http::{HeaderMap, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use teams_auth::{Authenticator, Service};
@@ -105,7 +105,7 @@ impl Person {
 }
 
 /// The web client's people pickers that search on 3S (`disabledPickersFromSearchV2`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub enum PeoplePicker {
     NewChat,
     AddToChat,
@@ -145,8 +145,7 @@ const SUGGESTION_FIELDS: [&str; 17] = [
 ];
 
 impl<A: Authenticator> ChatClient<A> {
-    /// The web client's picker search: 3S suggestions, then `searchV2` for an email address,
-    /// when 3S fails (guests have no mailbox) or finds no one.
+    /// The web client's picker search: 3S suggestions, then `searchV2` for an email when 3S fails (guests) or finds no one.
     pub async fn search_people_for(
         &self,
         query: &str,
@@ -185,22 +184,8 @@ impl<A: Authenticator> ChatClient<A> {
             "AppName": "Microsoft Teams",
             "LogicalId": uuid::Uuid::new_v4().to_string(),
         });
-        let id = uuid::Uuid::new_v4().to_string();
-        let mut headers = HeaderMap::new();
-        for (name, value) in [
-            (
-                "x-client-flights",
-                "EnableSelfSuggestion,TeamsHiddenPeopleDirectorySearch".to_owned(),
-            ),
-            ("x-client-localtime", chrono::Utc::now().to_rfc3339()),
-            ("client-request-id", id.clone()),
-            ("x-ms-request-id", id),
-            ("x-cafelatencyheaderenabled", "1".to_owned()),
-        ] {
-            if let Ok(value) = HeaderValue::from_str(&value) {
-                headers.insert(name, value);
-            }
-        }
+        let headers =
+            crate::search::substrate_headers("EnableSelfSuggestion,TeamsHiddenPeopleDirectorySearch");
         let response: Value = self
             .service_json(
                 Service::SubstrateSearch,
@@ -211,10 +196,8 @@ impl<A: Authenticator> ChatClient<A> {
                 headers,
             )
             .await?;
-        suggested_people(&response).map_err(|shape| Error::Decode {
-            endpoint: "people suggestions",
-            source: serde::de::Error::custom(shape),
-        })
+        suggested_people(&response)
+            .ok_or_else(|| Error::unexpected("people suggestions", &response))
     }
     pub async fn search_people(&self, query: &str) -> Result<Vec<Person>, Error> {
         let response: Value = self.service_json(Service::MiddleTier, "people", Method::POST,
@@ -329,30 +312,22 @@ impl<A: Authenticator> ChatClient<A> {
                 HeaderMap::new(),
             )
             .await?;
-        let people: Vec<Person> = decode_value_list("federated profiles", response)?;
-        Ok(people
-            .into_iter()
-            .map(|p| Person {
-                federated: true,
-                ..p
-            })
-            .collect())
+        let mut people: Vec<Person> = decode_value_list("federated profiles", response)?;
+        people.iter_mut().for_each(|p| p.federated = true);
+        Ok(people)
     }
 }
 
-/// People of a 3S answer (`Groups[].Suggestions[]`); else the answer's shape.
-fn suggested_people(response: &Value) -> Result<Vec<Person>, String> {
-    let groups = response
-        .get("Groups")
-        .and_then(Value::as_array)
-        .ok_or_else(|| crate::fun::shape(response))?;
+/// People of a 3S answer (`Groups[].Suggestions[]`).
+fn suggested_people(response: &Value) -> Option<Vec<Person>> {
+    let groups = response.get("Groups").and_then(Value::as_array)?;
     let text = |item: &Value, key: &str| {
         item.get(key)
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned)
     };
-    Ok(groups
+    Some(groups
         .iter()
         .filter_map(|group| group.get("Suggestions")?.as_array())
         .flatten()

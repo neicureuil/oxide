@@ -339,15 +339,14 @@ pub struct ExtensionTarget {
     pub display_name: String,
 }
 
-/// App ids of an entitlements answer: a bare array, or under `value`/`appEntitlements`; else its shape.
-fn entitled_ids(v: &Value) -> Result<Vec<String>, String> {
+/// App ids of an entitlements answer: a bare array, or under `value`/`appEntitlements`.
+fn entitled_ids(v: &Value) -> Option<Vec<String>> {
     let list = v
         .as_array()
         .or_else(|| v.get("appEntitlements")?.as_array())
         .or_else(|| v.get("value")?.as_array())
-        .or_else(|| v.pointer("/value/appEntitlements")?.as_array())
-        .ok_or_else(|| crate::fun::shape(v))?;
-    Ok(list
+        .or_else(|| v.pointer("/value/appEntitlements")?.as_array())?;
+    Some(list
         .iter()
         .filter(|e| {
             !text(e, "state").is_some_and(|s| {
@@ -376,13 +375,6 @@ impl<A: Authenticator> ChatClient<A> {
         language: &str,
         chat: Option<&str>,
     ) -> Result<ExtensionsLookup, Error> {
-        let decode = |endpoint: &'static str, shape: String| {
-            eprintln!("teams-chat: unexpected {endpoint} answer {shape}");
-            Error::Decode {
-                endpoint,
-                source: serde::de::Error::custom(format!("unexpected answer {shape}")),
-            }
-        };
         let user = self
             .mt(
                 "getAppEntitlements",
@@ -391,8 +383,9 @@ impl<A: Authenticator> ChatClient<A> {
                 None,
             )
             .await?;
-        let mut ids = entitled_ids(&user).map_err(|s| decode("getAppEntitlements", s))?;
-        let mut shapes = vec![format!("entitlements {}", crate::fun::shape(&user))];
+        let mut ids =
+            entitled_ids(&user).ok_or_else(|| Error::unexpected("getAppEntitlements", &user))?;
+        let mut shapes = vec![format!("entitlements {}", crate::error::shape(&user))];
         if let Some(chat) = chat {
             let path = format!(
                 "beta/chats/{}/apps/chatentitlements",
@@ -403,7 +396,7 @@ impl<A: Authenticator> ChatClient<A> {
                 .mt("getChatAppEntitlements", Method::GET, &path, None)
                 .await
             {
-                shapes.push(format!("chatentitlements {}", crate::fun::shape(&v)));
+                shapes.push(format!("chatentitlements {}", crate::error::shape(&v)));
                 ids.extend(entitled_ids(&v).unwrap_or_default());
             }
         }
@@ -456,7 +449,7 @@ impl<A: Authenticator> ChatClient<A> {
             };
             let page = extensions(&answer);
             if page.is_empty() {
-                shapes.push(format!("definitionsv2 {}", crate::fun::shape(&answer)));
+                shapes.push(format!("definitionsv2 {}", crate::error::shape(&answer)));
             }
             found.extend(page);
             if next.is_empty() || next == continuation {
@@ -479,7 +472,7 @@ impl<A: Authenticator> ChatClient<A> {
             let before = found.len();
             found.extend(extensions(&answer));
             if found.len() == before {
-                shapes.push(format!("batchedDefinitions {}", crate::fun::shape(&answer)));
+                shapes.push(format!("batchedDefinitions {}", crate::error::shape(&answer)));
             }
         }
         let mut seen = std::collections::HashSet::new();
@@ -565,7 +558,7 @@ mod tests {
         let v = json!({"appEntitlements": [{"id": "a", "state": "Installed"}, {"id": "b", "state": "Blocked"}, {"appId": "c"}]});
         assert_eq!(entitled_ids(&v).unwrap(), ["a", "c"]);
         assert_eq!(entitled_ids(&json!([{"id": "x"}])).unwrap(), ["x"]);
-        assert!(entitled_ids(&json!({"other": 1})).is_err());
+        assert!(entitled_ids(&json!({"other": 1})).is_none());
     }
     #[test]
     fn queries_send_the_first_parameter_or_initial_run() {

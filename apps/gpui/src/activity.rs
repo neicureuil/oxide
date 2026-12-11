@@ -914,8 +914,7 @@ fn range(event: &CalendarEventView) -> String {
     }
 }
 
-/// Dialogs and floating panels of this module, drawn over the window.
-/// The right-click menu of a notification: mark it read or unread, delete it.
+/// Drawn over the window: the right-click menu of a notification, to mark it read or unread or delete it.
 pub fn overlay(
     this: &mut Oxide,
     _window: &mut Window,

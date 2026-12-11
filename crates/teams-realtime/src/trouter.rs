@@ -4,6 +4,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use http::{HeaderMap, HeaderValue, Method};
 use serde_json::{Map, Value, json};
+use teams_auth::net::exponential_delay;
 use teams_auth::{Authenticator, Service};
 use teams_i18n::{t, tf};
 use tokio::net::TcpStream;
@@ -20,8 +21,8 @@ use crate::{PushedRequest, RealtimeConfig, RealtimeEvent, Sink};
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) TeamsRust/0.1";
 /// Version of the web Trouter library whose behaviour this mirrors.
 const LIB_VERSION: &str = "2026.05.01.1";
-/// The web client sends its activity twice once connected, the second after the first is acknowledged.
-const USER_ACTIVITY_SENDS: u32 = 2;
+/// The web client sends its activity again once connected, after the first send is acknowledged.
+const USER_ACTIVITY_RESENDS: u32 = 1;
 
 /// Correlation vector of the activity state: a random base, extended by one at each send.
 struct CorrelationVector {
@@ -109,10 +110,10 @@ pub(crate) fn now_ms() -> u128 {
 
 /// `1000 × 2^n × (1 ± 0.2)`, capped.
 fn backoff(failures: u32, max: Duration) -> Duration {
-    let base = 1000f64 * 2f64.powi(failures.min(16) as i32);
+    let base = exponential_delay(failures.min(16), Duration::from_secs(1), Duration::MAX);
     let random = uuid::Uuid::new_v4().as_u64_pair().0 as f64 / u64::MAX as f64;
     let jitter = 0.8 + 0.4 * random;
-    Duration::from_millis((base * jitter) as u64).min(max)
+    Duration::from_millis((base.as_millis() as f64 * jitter) as u64).min(max)
 }
 
 /// Uptime after which a drop stops counting as a failure, so a flapping link keeps backing off.
@@ -846,7 +847,7 @@ async fn session<A: Authenticator>(
                                     link.mark_connected();
                                     // Like the web client: only once Trouter confirms; over polling the query carries it.
                                     if activity.is_some() && link.is_websocket() {
-                                        activity_at = Some((tokio::time::Instant::now(), USER_ACTIVITY_SENDS - 1));
+                                        activity_at = Some((tokio::time::Instant::now(), USER_ACTIVITY_RESENDS));
                                     }
                                 }
                                 "trouter.reconnect" => {

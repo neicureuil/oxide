@@ -426,14 +426,9 @@ impl Prefs {
 
     pub(crate) fn choice(&self, row: NotificationRow) -> NotificationChoice {
         let key = row.keys()[0];
-        // A toast-only option: `OnlyBanner` or `Off`, `OnlyBanner` when unset.
+        // A toast-only option: `Off`, or `OnlyBanner` which, unknown to `flag`, is on like an unset value.
         if row == NotificationRow::FollowedThreads {
-            let on = match self.get(TOAST, key) {
-                Some(Value::String(s)) if s == "OnlyBanner" => true,
-                Some(value) => flag(value).unwrap_or(true),
-                None => true,
-            };
-            return if on {
+            return if self.get(TOAST, key).and_then(flag).unwrap_or(true) {
                 NotificationChoice::BannerAndFeed
             } else {
                 NotificationChoice::Off
@@ -461,15 +456,6 @@ impl Prefs {
     }
     /// Writes the three outputs of every key of the row; a "Teams and channels" line marks the preset `Custom`.
     pub(crate) fn set_choice(&mut self, row: NotificationRow, choice: NotificationChoice) {
-        self.write_choice(row, choice);
-        if row.marks_custom() {
-            self.raw.insert(
-                "selectedPreset".into(),
-                json!(NotificationPreset::Custom.code()),
-            );
-        }
-    }
-    fn write_choice(&mut self, row: NotificationRow, choice: NotificationChoice) {
         if row == NotificationRow::FollowedThreads {
             let value = if choice == NotificationChoice::BannerAndFeed {
                 "OnlyBanner"
@@ -477,13 +463,19 @@ impl Prefs {
                 "Off"
             };
             self.set(TOAST, row.keys()[0], json!(value));
-            return;
+        } else {
+            let (toast, email, activity) = choice.outputs();
+            for key in row.keys() {
+                self.set(TOAST, key, json!(toast));
+                self.set(EMAIL, key, json!(email));
+                self.set(ACTIVITY, key, json!(activity));
+            }
         }
-        let (toast, email, activity) = choice.outputs();
-        for key in row.keys() {
-            self.set(TOAST, key, json!(toast));
-            self.set(EMAIL, key, json!(email));
-            self.set(ACTIVITY, key, json!(activity));
+        if row.marks_custom() {
+            self.raw.insert(
+                "selectedPreset".into(),
+                json!(NotificationPreset::Custom.code()),
+            );
         }
     }
     pub(crate) fn preset(&self) -> NotificationPreset {
@@ -781,12 +773,9 @@ pub(crate) fn decide(c: &Candidate, ctx: &Context) -> Result<(), Rejection> {
             {
                 channel
             }
-            _ => match (c.kind.row(), c.kind) {
-                (Some(row), _) => ctx.prefs.banner(row),
-                (None, Kind::Other(Some(key))) => {
-                    ctx.prefs.get(TOAST, key).and_then(flag).unwrap_or(false)
-                }
-                (None, _) => true,
+            _ => match c.kind {
+                Kind::Other(Some(key)) => ctx.prefs.get(TOAST, key).and_then(flag).unwrap_or(false),
+                kind => kind.row().is_none_or(|row| ctx.prefs.banner(row)),
             },
         };
         let urgent_only = ctx.prefs.toggle(NotificationToggle::OnlyUrgent)

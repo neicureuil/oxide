@@ -91,8 +91,12 @@ struct CalendarScreen: View {
         }
         .confirmationDialog(destructive == "cancel" ? L("ui.calendar_screen.cancel_the_meeting_and_notify_attendees") : L("ui.calendar_screen.delete_this_event_from_your_calendar"), isPresented: Binding(get: { destructive != nil }, set: { if !$0 { destructive = nil } })) {
             Button(destructive == "cancel" ? L("ui.calendar_screen.cancel_meeting") : L("ui.calendar_screen.delete"), role: .destructive) {
-                send(destructive == "cancel" ? .cancel(series: wholeSeries, message: note) : .delete(series: wholeSeries))
-                if destructive == "cancel" { note = "" }
+                if destructive == "cancel" {
+                    send(.cancel(series: wholeSeries, message: note))
+                    note = ""
+                } else {
+                    send(.delete(series: wholeSeries))
+                }
                 destructive = nil
             }
         }

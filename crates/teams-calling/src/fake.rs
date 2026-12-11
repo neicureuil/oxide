@@ -16,7 +16,6 @@ pub struct Seen {
     /// Headers of each join, lower-case names.
     pub join_headers: Vec<BTreeMap<String, String>>,
     pub leaves: Vec<Value>,
-    pub mutes: Vec<(String, Value)>,
     pub keep_alives: u32,
     pub attaches: Vec<Value>,
     /// Ids added with `addParticipant`.
@@ -173,22 +172,14 @@ impl FakeConversation {
 
     /// The latest joiner's roster entry, its endpoint in the `call` or the `lobby`.
     fn own_endpoint(&self, state: &str) {
-        let from = self
-            .0
-            .links
-            .lock()
-            .unwrap()
-            .pointer("/participants/from")
-            .cloned();
-        let Some(from) = from else { return };
         let (Some(id), Some(endpoint)) = (
-            from.get("id").and_then(Value::as_str),
-            from.get("endpointId").and_then(Value::as_str),
+            self.link("/participants/from/id"),
+            self.link("/participants/from/endpointId"),
         ) else {
             return;
         };
         self.roster_entry(
-            id,
+            &id,
             json!({"displayName": "Moi", "endpoints": {endpoint: {state: {}}}}),
         );
     }
@@ -334,7 +325,6 @@ async fn operation(
             return (StatusCode::OK, Json(json!({})));
         }
         "leave" => seen.leaves.push(body),
-        "endpointState" | "unmute" => seen.mutes.push((op, body)),
         "links" => seen.keep_alives += 1,
         "add" => {
             seen.added.extend(

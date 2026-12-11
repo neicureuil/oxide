@@ -53,15 +53,11 @@ impl<A: Authenticator> ChatClient<A> {
     }
     /// What changed since `sync_token` (`startupdelta`); a refused token fails, and the caller starts clean again.
     pub async fn startup_updates(&self, sync_token: &str) -> Result<Startup, Error> {
-        let mut headers = HeaderMap::new();
-        headers.insert(
+        let headers = token_header(
             "x-ms-synctoken",
-            HeaderValue::from_str(sync_token).map_err(|_| {
-                Error::Auth(teams_auth::AuthError::Failed(
-                    t("chat.csa.invalid_sync_token").into(),
-                ))
-            })?,
-        );
+            Some(sync_token),
+            "chat.csa.invalid_sync_token",
+        )?;
         self.service_json(
             Service::Csa,
             "startup updates",
@@ -268,7 +264,11 @@ impl<A: Authenticator> ChatClient<A> {
                 }
             ),
             None,
-            continuation_headers(continuation)?,
+            token_header(
+                "x-ms-continuation",
+                continuation,
+                "chat.csa.invalid_paging_cursor",
+            )?,
         )
         .await
     }
@@ -290,23 +290,23 @@ impl<A: Authenticator> ChatClient<A> {
                 enc(post)
             ),
             None,
-            continuation_headers(continuation)?,
+            token_header(
+                "x-ms-continuation",
+                continuation,
+                "chat.csa.invalid_paging_cursor",
+            )?,
         )
         .await
     }
 }
 
-fn continuation_headers(token: Option<&str>) -> Result<HeaderMap, Error> {
+/// Header `name` carrying `token` when given; `invalid` is the message key of a token unfit for a header.
+fn token_header(name: &'static str, token: Option<&str>, invalid: &str) -> Result<HeaderMap, Error> {
     let mut headers = HeaderMap::new();
     if let Some(token) = token {
-        headers.insert(
-            "x-ms-continuation",
-            HeaderValue::from_str(token).map_err(|_| {
-                Error::Auth(teams_auth::AuthError::Failed(
-                    t("chat.csa.invalid_paging_cursor").into(),
-                ))
-            })?,
-        );
+        let value = HeaderValue::from_str(token)
+            .map_err(|_| Error::Auth(teams_auth::AuthError::Failed(t(invalid).into())))?;
+        headers.insert(name, value);
     }
     Ok(headers)
 }

@@ -14,7 +14,6 @@ final class IdleTracker {
     private var observers: [NSObjectProtocol] = []
 
     func start() {
-        // Reading the time since the last input needs no accessibility permission.
         let distributed = DistributedNotificationCenter.default()
         observe(distributed, NSNotification.Name("com.apple.screenIsLocked")) { $0.locked = true }
         observe(distributed, NSNotification.Name("com.apple.screenIsUnlocked")) { $0.locked = false }
@@ -44,6 +43,7 @@ final class IdleTracker {
 
     private func check() {
         let anyInput = CGEventType(rawValue: ~0)!
+        // Reading the time since the last input needs no accessibility permission.
         let quiet = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
         let idle = locked || asleep || quiet >= Self.idleAfter
         let hidden = !NSApp.occlusionState.contains(.visible)

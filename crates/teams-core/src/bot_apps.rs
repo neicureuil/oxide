@@ -74,7 +74,7 @@ impl App {
                     Lookup::Pending(vec![(mri.to_owned(), name.to_owned())]),
                 );
                 let generation = self.generation;
-                let language = crate::emoji::locale();
+                let language = teams_i18n::locale();
                 Some(Task::perform(
                     async move {
                         let ids = std::slice::from_ref(&app_id);

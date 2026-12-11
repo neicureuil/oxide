@@ -226,7 +226,7 @@ async fn reconnects_with_cached_parameters_after_a_disconnect_or_a_lost_ping() {
     assert!(seen.allocations[1].contains("v=v4"));
     assert_eq!(seen.registrations.len(), 2);
 
-    h.fake.ack_pings(false);
+    h.fake.ack_events(false);
     let RealtimeEvent::Disconnected { reason, .. } = h
         .next(|e| matches!(e, RealtimeEvent::Disconnected { .. }))
         .await
@@ -234,7 +234,7 @@ async fn reconnects_with_cached_parameters_after_a_disconnect_or_a_lost_ping() {
         unreachable!()
     };
     assert!(reason.contains("Ping"), "{reason}");
-    h.fake.ack_pings(true);
+    h.fake.ack_events(true);
     h.next(|e| matches!(e, RealtimeEvent::Connected { .. }))
         .await;
     h.stop.send(true).unwrap();
@@ -365,7 +365,7 @@ async fn reports_the_activity_twice_with_a_growing_correlation_vector_and_renews
     assert_eq!(sent, [format!("{base}.2"), format!("{base}.3")]);
 
     // Without an acknowledgement the connection is renewed, with a new vector.
-    h.fake.ack_pings(false);
+    h.fake.ack_events(false);
     h.fake.send("0::dup");
     h.next(|e| matches!(e, RealtimeEvent::Connected { .. })).await;
     let RealtimeEvent::Disconnected { reason, .. } = h

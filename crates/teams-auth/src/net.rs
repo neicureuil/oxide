@@ -4,7 +4,7 @@ use std::hash::Hash;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use http::{HeaderMap, Method, StatusCode};
+use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use serde_json::Value;
 use url::Url;
 
@@ -56,6 +56,17 @@ pub enum HttpError {
     /// A mutation the server may already have applied (transport error, 5xx, cut body): never retry blindly.
     #[error("{}", t("auth.net.unknown_outcome"))]
     Uncertain,
+}
+
+/// `x-ms-client-type` and `x-ms-client-version` of the web client's service calls.
+pub fn insert_web_client_headers(headers: &mut HeaderMap) {
+    headers.insert("x-ms-client-type", HeaderValue::from_static("web"));
+    headers.insert("x-ms-client-version", client_version_header());
+}
+
+/// [`crate::client_version`] as a header value.
+pub fn client_version_header() -> HeaderValue {
+    HeaderValue::from_str(&crate::client_version()).unwrap()
 }
 
 /// Seconds requested by a `Retry-After` header, as delta-seconds or HTTP date.

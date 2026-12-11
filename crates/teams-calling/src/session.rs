@@ -1,5 +1,5 @@
 //! One call or meeting as a pure state machine (inputs → commands, no I/O), so tests can replay any sequence.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use http::Method;
@@ -23,8 +23,6 @@ pub const MISSED: &str = "Missed";
 pub const ECHO_BOT_UNAVAILABLE: &str = "EchoBotUnavailable";
 /// End phrase of an incoming call picked up on another device or by someone else (`acceptedElsewhereBy`).
 pub const ACCEPTED_ELSEWHERE: &str = "AcceptedElsewhere";
-/// `CALL_END_PHRASE.LOCAL_USER_INITIATED`, with code 487 (CANCEL) for an unanswered call.
-const LOCAL_USER_INITIATED: &str = "CallEndReasonLocalUserInitiated";
 /// `CALL_END_PHRASE.ESTABLISHMENT_TIMEOUT` and `CALL_END_SUB_CODE.CALL_ESTABLISHMENT_TIMEOUT`.
 const ESTABLISHMENT_TIMEOUT: &str = "CallEndReasonEstablishmentTimeout";
 const ESTABLISHMENT_TIMEOUT_SUB_CODE: u32 = 4506;
@@ -104,7 +102,7 @@ impl EndReason {
             .into();
         }
         if self.phrase == ACCEPTED_ELSEWHERE {
-            return t("calling.session.answered_elsewhere").into();
+            return t("calling.session.answered_on_another_device_or").into();
         }
         match self.code {
             0 if self.local => t("calling.session.you_left_the_call").into(),
@@ -581,7 +579,7 @@ impl CallSession {
         Self::http(op, Method::POST, self.join_url.clone(), body)
     }
 
-    /// Takes links, controller, roster and lobby state; `false` for an update older than the current `sequenceNumber`.
+    /// Takes links, controller and roster; `false` for an update older than the current `sequenceNumber`.
     fn apply(&mut self, body: &Value) -> bool {
         if let Some(sequence) = body.get("sequenceNumber").and_then(Value::as_i64) {
             if self.sequence.is_some_and(|current| sequence < current) {
@@ -628,8 +626,7 @@ impl CallSession {
         true
     }
 
-    /// Delta roster: `participants` as an object keyed by MRI or as an array. A full roster (or a
-    /// `MultiPartyEndpoint` one) also drops whoever it leaves out, like `checkForRemovedParticipants`.
+    /// Delta roster (object keyed by MRI, or array); a full or `MultiPartyEndpoint` one drops whoever it omits.
     fn apply_roster(&mut self, roster: &Value, full: bool) {
         let sequence = roster.get("sequenceNumber").and_then(Value::as_i64);
         let full = full || roster.get("type").and_then(Value::as_str) == Some("MultiPartyEndpoint");
@@ -722,7 +719,7 @@ impl CallSession {
                 .then(|| Recorder::parse(value))
                 .flatten(),
         };
-        let mut listed = std::collections::BTreeSet::new();
+        let mut listed = BTreeSet::new();
         match roster.get("participants") {
             Some(Value::Object(map)) => {
                 for (key, value) in map {
@@ -732,12 +729,12 @@ impl CallSession {
                     if let Some(version) = value.get("version").and_then(Value::as_i64) {
                         if self
                             .roster_versions
-                            .get(key)
+                            .get(&id)
                             .is_some_and(|seen| version <= *seen)
                         {
                             continue;
                         }
-                        self.roster_versions.insert(key.clone(), version);
+                        self.roster_versions.insert(id.clone(), version);
                     }
                     if id.eq_ignore_ascii_case(&self.local.id) {
                         self.follow_own_endpoint(value);
@@ -847,7 +844,7 @@ impl CallSession {
             },
             Input::Response(op, result) => self.response(op, result),
             Input::Callback { scope, name, body } => self.callback(scope, &name, body),
-            Input::Hangup => self.hang_up(EndReason::local(0, LOCAL_USER_INITIATED)),
+            Input::Hangup => self.hang_up(EndReason::local(0, payload::LOCAL_USER_INITIATED)),
             Input::Renegotiate(media) => match self.link("mediaRenegotiation").map(str::to_owned) {
                 Some(url) if self.phase == Phase::Connected => {
                     self.renegotiations += 1;
@@ -871,9 +868,7 @@ impl CallSession {
                 // `updateConversationLinks` and `updateKeepAliveUrl`, or as soon as their links are known.
                 let mut commands: Vec<Command> = self.keep_alive().into_iter().collect();
                 self.conversation_links_requested = commands.is_empty();
-                let call_links = self.call_keep_alive_request(true);
-                self.call_links_requested = call_links.is_none();
-                commands.extend(call_links);
+                commands.extend(self.move_call_links());
                 commands
             }
             Input::Accept(media) => match self.link("accept").map(str::to_owned) {
@@ -1081,11 +1076,16 @@ impl CallSession {
             .into_iter()
             .collect();
         if self.call_links_requested {
-            let update = self.call_keep_alive_request(true);
-            self.call_links_requested = update.is_none();
-            commands.extend(update);
+            commands.extend(self.move_call_links());
         }
         commands
+    }
+
+    /// `updateKeepAliveUrl`, or once the call leg is known.
+    fn move_call_links(&mut self) -> Option<Command> {
+        let update = self.call_keep_alive_request(true);
+        self.call_links_requested = update.is_none();
+        update
     }
 
     /// `handleTransferRequested`: following a transfer or a park is not supported, so it fails at once.
@@ -1116,7 +1116,7 @@ impl CallSession {
     fn left(&mut self) -> EndReason {
         self.leaving
             .take()
-            .unwrap_or_else(|| EndReason::local(0, LOCAL_USER_INITIATED))
+            .unwrap_or_else(|| EndReason::local(0, payload::LOCAL_USER_INITIATED))
     }
 
     /// `callAcceptanceAcknowledgement`, once, when the service hands its link.
@@ -1539,7 +1539,7 @@ impl CallSession {
         }
         // Leaving alone keeps the others ringing in the hosted conversation: end it for everyone.
         let reason = if reason.code == 0 {
-            EndReason::local(487, LOCAL_USER_INITIATED)
+            EndReason::local(487, payload::LOCAL_USER_INITIATED)
         } else {
             reason
         };
@@ -1674,7 +1674,7 @@ impl CallSession {
                 let reason = self
                     .leaving
                     .take()
-                    .unwrap_or_else(|| EndReason::local(487, LOCAL_USER_INITIATED));
+                    .unwrap_or_else(|| EndReason::local(487, payload::LOCAL_USER_INITIATED));
                 self.leave(reason)
             }
             (Op::Leave | Op::Reject | Op::EndForAll, _) => {
@@ -1873,7 +1873,13 @@ impl CallSession {
                     _ => Vec::new(),
                 }
             }
-            (Scope::Call, "acknowledgement") => self.acceptance_acknowledged(&body),
+            (Scope::Call, "acknowledgement") => {
+                // An acknowledgement without its body still means the call is answered, as before.
+                if body.get("callAcceptanceAcknowledgement").is_none() && self.phase == Phase::Connecting {
+                    self.phase = Phase::Connected;
+                }
+                self.acceptance_acknowledged(&body)
+            }
             (Scope::Call, "acceptance") => self.accepted(&body),
             (Scope::Call, "mediaRejection") => {
                 self.apply(&body);
@@ -2101,7 +2107,6 @@ mod tests {
             json!({"mediaAnswer": {"mediaContent": {"contentType": "application/sdp-ngc-1.0", "blob": "answer"}}}),
         );
         assert_eq!(commands, [Command::RemoteMedia("answer".into())]);
-
 
         let commands = session.handle(Input::Hangup);
         let Command::Http {

@@ -1,5 +1,6 @@
 //! The one active call: TURN credentials, native local media, NGC signalling and push-routed callbacks.
 use super::*;
+use super::me::CallPresence;
 use serde_json::Value;
 use teams_calling::client::ConversationClient;
 use teams_calling::payload::{self, Callbacks, Local, Media, Target};
@@ -20,14 +21,11 @@ fn offers_video(sdp: &str) -> bool {
     })
 }
 
-/// `teamsEchoBotMri` when the web client's configuration was never read.
-const ECHO_BOT_MRI: &str = "28:cf28171e-fcfd-47e4-a1d6-79460b0b3ca0";
-
 /// The Echo Bot of the web client's configuration.
 pub(crate) fn echo_bot_mri() -> String {
     teams_auth::web_config::current()
         .and_then(|config| config.echo_bot_mri)
-        .unwrap_or_else(|| ECHO_BOT_MRI.to_owned())
+        .unwrap_or_else(|| teams_calling::history::ECHO_BOT_MRI.to_owned())
 }
 
 /// Cameras shown at once in a group call, one video line each (web `numVideoChannelsGvc`, `nonMultiStreamChannels` 9).
@@ -1649,12 +1647,11 @@ impl App {
     }
 
     /// What the presence endpoint says of the call: connected, and sharing the screen or not.
-    pub(crate) fn call_presence(&self) -> super::me::CallPresence {
-        use super::me::CallPresence;
-        match self.call.active.as_ref() {
-            Some(call) if call.in_phase(Phase::Connected) && call.screen => CallPresence::Presenting,
-            Some(call) if call.in_phase(Phase::Connected) => CallPresence::InCall,
-            _ => CallPresence::None,
+    pub(crate) fn call_presence(&self) -> CallPresence {
+        match self.call.active.as_ref().filter(|c| c.in_phase(Phase::Connected)) {
+            Some(call) if call.screen => CallPresence::Presenting,
+            Some(_) => CallPresence::InCall,
+            None => CallPresence::None,
         }
     }
 
@@ -1668,7 +1665,7 @@ impl App {
             Some(_) => self.end_locally(EndReason {
                 code: 0,
                 sub_code: 0,
-                phrase: "LocalUserEnded".into(),
+                phrase: teams_calling::payload::LOCAL_USER_INITIATED.into(),
                 local: true,
             }),
             None => Task::none(),

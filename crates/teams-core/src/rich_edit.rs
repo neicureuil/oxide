@@ -435,6 +435,7 @@ impl App {
         let key = self.draft_key();
         self.composer.tokens.remove(&key);
         self.composer.formats.remove(&key);
+        self.composer.quotes.remove(&key);
         self.composer.edited = None;
         let discarded = self.discard_attachments();
         self.conv.end_edit(self.selected.as_ref());
@@ -457,20 +458,20 @@ impl App {
             *self.notice = Some(notice);
             return Task::none();
         }
-        let (Some(html), Some(original)) = (self.edited_html(), self.conv.find_message(&id)) else {
+        let Some(html) = self.edited_html() else {
             return Task::none();
         };
-        let mut message = OutgoingMessage::edit_of(
-            original,
-            client_message_id,
-            html.clone(),
-            &*self.display_name,
-        );
-        message.properties.mentions = self.composer_mentions();
-        if let Some(links) = self.draft_links() {
-            message.properties.links = links;
-        }
-        message.amsreferences = self.draft_ams_references();
+        let mut message = match self.conv.find_message(&id) {
+            Some(original) => OutgoingMessage::edit_of(
+                original,
+                client_message_id,
+                html.clone(),
+                &*self.display_name,
+            ),
+            // No longer loaded: its other properties are unknown.
+            None => OutgoingMessage::html(client_message_id(), html.clone(), &*self.display_name),
+        };
+        self.fill_from_draft(&mut message);
         let generation = self.generation;
         Task::perform(
             async move {

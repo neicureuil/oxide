@@ -36,12 +36,12 @@ const CALL_RECORDER: &str = "4580fd1d-e5a3-4f56-9ad1-aab0e3bf8f76";
 const AUTH_TIMEOUT: Duration = Duration::from_secs(30);
 /// `caeEnabledResources` of the web client's configuration, matched within the resource: tokens asked with the CAE capability.
 const CAE_RESOURCES: [&str; 6] = [SPACES, CSA, OUTLOOK, IC3, "sharepoint", "presence"];
-/// `DiscoverRetryPolicy`: authz is retried 3 times, 1 s doubling up to 30 s, for at most 15 s.
+// `DiscoverRetryPolicy`: authz is retried 3 times, 1 s doubling up to 30 s, for at most 15 s.
 const AUTHZ_RETRIES: u32 = 3;
 const AUTHZ_RETRY_DELAY: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
 const AUTHZ_RETRY_WINDOW: Duration = Duration::from_secs(15);
-/// `tokenWarmingIntervalInMs`: tokens are renewed in their last 5 minutes rather than when a request finds them stale.
-const TOKEN_WARMING: Duration = Duration::from_secs(5 * 60);
+/// `tokenWarmingIntervalInMs`: how long before expiry tokens are renewed in the background, and how often that is checked.
+pub const TOKEN_WARMING: Duration = Duration::from_secs(5 * 60);
 
 fn failed(message: impl Into<String>) -> AuthError {
     AuthError::Failed(message.into())
@@ -1340,11 +1340,16 @@ async fn discover(
         .json::<serde_json::Value>()
         .await
         .map_err(|_| failed(tf!("auth.login.invalid_authz_response", keys = "-")))?;
+    // Sorted: serde_json keeps the server's order once a dependency enables `preserve_order`.
     let keys = || match &body {
-        serde_json::Value::Object(map) => map.keys().cloned().collect::<Vec<_>>().join(", "),
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<_> = map.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            keys.join(", ")
+        }
         _ => "-".into(),
     };
-    serde_json::from_value(body.clone())
+    Discovery::deserialize(&body)
         .map_err(|_| failed(tf!("auth.login.invalid_authz_response", keys = keys())))
 }
 async fn authz_request(
@@ -1357,6 +1362,7 @@ async fn authz_request(
     let id = Uuid::new_v4().to_string();
     let mut headers = HeaderMap::new();
     insert_bearer(&mut headers, aad)?;
+    crate::net::insert_web_client_headers(&mut headers);
     http.post(url)
         .headers(headers)
         .header(
@@ -1371,8 +1377,6 @@ async fn authz_request(
         .header("x-ms-migration", "True")
         .header("clientrequestid", &id)
         .header("x-ms-request-id", &id)
-        .header("x-ms-client-type", "web")
-        .header("x-ms-client-version", crate::client_version())
         .header("x-client-ui-language", teams_i18n::locale())
         .timeout(AUTH_TIMEOUT)
         .send()

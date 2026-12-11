@@ -958,8 +958,7 @@ impl App {
         }
         self.roster_names.take();
         self.calls.in_call.set(self.call_in_progress());
-        let call_presence = self.call_presence();
-        let call_presence = self.sync_call_presence(call_presence);
+        let call_presence = self.sync_call_presence(self.call_presence());
         if !self.call_in_progress() && self.notifications.muted_in_call() {
             // "Mute notifications during this meeting" ends with the call.
             self.notifications.end_call();
@@ -1029,11 +1028,10 @@ impl App {
     }
     /// The web client's `keepTokenActive`: tokens about to expire are renewed in the background, not by the next request.
     fn warm_tokens(&mut self) -> Task<Msg> {
-        const EVERY: Duration = Duration::from_secs(5 * 60);
         let Some(auth) = self.saved_auth.clone().filter(|_| self.client.is_some()) else {
             return Task::none();
         };
-        if self.tokens_warmed.is_some_and(|at| at.elapsed() < EVERY) {
+        if self.tokens_warmed.is_some_and(|at| at.elapsed() < teams_auth::TOKEN_WARMING) {
             return Task::none();
         }
         self.tokens_warmed = Some(std::time::Instant::now());
@@ -1422,12 +1420,8 @@ impl App {
                         *self.signing_in = true;
                         self.renew_silently()
                     }
-                    Err(e) if e.is_offline() => {
-                        self.restore_offline = true;
-                        *self.error = Some(e.into());
-                        Task::none()
-                    }
                     Err(e) => {
+                        self.restore_offline = e.is_offline();
                         *self.error = Some(e.into());
                         Task::none()
                     }
@@ -2089,11 +2083,7 @@ impl App {
                 if let Some(json) = cards_json {
                     message.properties.cards = json;
                 }
-                if let Some(links) = self.draft_links() {
-                    message.properties.links = links;
-                }
-                message.properties.mentions = self.composer_mentions();
-                message.amsreferences = self.draft_ams_references();
+                self.fill_from_draft(&mut message);
                 message.properties.quoted_messages = quoted;
                 message.properties.subject = self.conv.subject().to_owned();
                 message.properties.importance = self.conv.importance().wire().to_owned();
@@ -2450,7 +2440,7 @@ impl App {
                 {
                     return task;
                 }
-                if let Some((group, etag)) = self.team_picture(&id) {
+                if let Some((group, etag)) = self.team_picture_source(&id) {
                     self.avatars
                         .lock()
                         .unwrap()
@@ -2940,24 +2930,21 @@ fn workspace(mut startup: Startup) -> Workspace {
             None => loose_channels.push(channel),
         }
     }
-    let mut removed = HashSet::new();
-    for team in &startup.teams {
-        if team.is_deleted {
-            removed.insert(team.id.clone());
-        }
-        removed.extend(
-            team.channels
-                .iter()
-                .filter(|c| c.is_deleted)
-                .map(|c| c.id.clone()),
-        );
-    }
-    removed.extend(
-        loose_channels
-            .iter()
-            .filter(|c| c.is_deleted)
-            .map(|c| c.id.clone()),
-    );
+    let deleted_channels = startup
+        .teams
+        .iter()
+        .flat_map(|t| &t.channels)
+        .chain(&loose_channels)
+        .filter(|c| c.is_deleted)
+        .map(|c| &c.id);
+    let mut removed: HashSet<String> = startup
+        .teams
+        .iter()
+        .filter(|t| t.is_deleted)
+        .map(|t| &t.id)
+        .chain(deleted_channels)
+        .cloned()
+        .collect();
     loose_channels.retain(|c| !c.is_deleted);
     startup.teams.retain(|t| !t.is_deleted);
     for team in &mut startup.teams {
@@ -2983,17 +2970,12 @@ fn workspace(mut startup: Startup) -> Workspace {
             })
             .collect()
     });
-    let chats: Vec<Conversation> = startup
-        .chats
-        .iter()
-        .filter(|c| {
-            let shown =
-                c.visible_in_chat_list(favorites.as_ref().is_some_and(|ids| ids.contains(&c.id)));
-            if !shown {
-                removed.insert(c.id.clone());
-            }
-            shown
-        })
+    let (shown, hidden): (Vec<_>, Vec<_>) = startup.chats.iter().partition(|c| {
+        c.visible_in_chat_list(favorites.as_ref().is_some_and(|ids| ids.contains(&c.id)))
+    });
+    removed.extend(hidden.into_iter().map(|c| c.id.clone()));
+    let chats: Vec<Conversation> = shown
+        .into_iter()
         .map(|c| c.conversation())
         .filter(|c| conversations::is_private_chat(c, &startup.teams))
         .collect();
@@ -3094,40 +3076,6 @@ fn short_time(iso: &str) -> String {
     DateTime::parse_from_rfc3339(iso)
         .map(|t| t.with_timezone(&Local).format("%H:%M").to_string())
         .unwrap_or_default()
-}
-impl App {
-    /// Swaps the quote line opening `html` for the Reply quote of the message it answers, as the web client sends it; its `qtdMsgs`.
-    fn reply_quote(&self, html: &mut String) -> Option<String> {
-        const OPEN: &str = "<blockquote";
-        const CLOSE: &str = "</blockquote>";
-        let quoted = self.conv.find_message(self.composer.quotes.get(&self.draft_key())?)?;
-        let end = OPEN.len() + html.strip_prefix(OPEN)?.find(CLOSE)? + CLOSE.len();
-        let sender = quoted.sender_mri();
-        let name = match quoted.imdisplayname.as_deref().filter(|n| !n.is_empty()) {
-            Some(name) => name.to_owned(),
-            None if sender.eq_ignore_ascii_case(&self.me) => self.display_name.to_string(),
-            None => self.known_name(sender).unwrap_or_default(),
-        };
-        let time = view::arrival_ms(quoted).unwrap_or_default();
-        let words = html::to_text(&quoted.content).split_whitespace().collect::<Vec<_>>().join(" ");
-        // The web client's 300 characters, the last one an ellipsis.
-        let preview = if words.chars().count() > 300 {
-            words.chars().take(299).chain(['…']).collect()
-        } else {
-            words
-        };
-        html.replace_range(
-            ..end,
-            &format!(
-                r#"<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="{}"><strong itemprop="mri" itemid="{}">{}</strong><span itemprop="time" itemid="{time}"></span><p itemprop="preview">{}</p></blockquote>"#,
-                escape_attr(&quoted.id),
-                escape_attr(sender),
-                escape(&name),
-                escape(&preview),
-            ),
-        );
-        Some(serde_json::json!([{"messageId": quoted.id, "sender": sender, "time": time.to_string()}]).to_string())
-    }
 }
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")

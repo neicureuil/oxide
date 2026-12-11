@@ -2,7 +2,7 @@
 
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use teams_auth::net::{self, Payload, Signer};
 use teams_auth::{Authenticator, Service};
 use url::Url;
@@ -17,7 +17,7 @@ const ENDPOINTS: &str = "v1/me/endpoints/";
 const REPORT_ACTIVITY: &str = "v1/me/reportmyactivity/";
 const SUBSCRIPTIONS: &str = "v1/pubsub/subscriptions/";
 /// `SubscriptionStatus.Success`: UPS pushes this person's presence over Trouter.
-const SUBSCRIBED: u32 = 20200;
+const SUBSCRIBED: u64 = 20200;
 /// `deviceType` of a native client; the web client uses `Web` in a browser.
 const DEVICE_TYPE: &str = "Desktop";
 /// `statusNoteLimit`.
@@ -110,7 +110,7 @@ impl ChosenAvailability {
 fn force_availability_body(
     availability: ChosenAvailability,
     expires: Option<&str>,
-) -> serde_json::Value {
+) -> Value {
     let mut body = json!({ "availability": availability.wire() });
     if availability == ChosenAvailability::Offline {
         body["activity"] = json!("OffWork");
@@ -169,8 +169,7 @@ impl<A: Authenticator> ChatClient<A> {
         subscribed(&bytes)
     }
 
-    /// Registers a presence endpoint: UPS keeps the user online and a chosen status only while one lives.
-    /// `state` is `(availability, activity)`, as `publishPresenceWithCallState` sets it during a call.
+    /// Registers a presence endpoint, without which UPS drops the user's status; `state` is `publishPresenceWithCallState`'s.
     pub async fn publish_endpoint(
         &self,
         endpoint: &str,
@@ -260,7 +259,7 @@ impl<A: Authenticator> ChatClient<A> {
         &self,
         method: Method,
         path: &str,
-        body: Option<serde_json::Value>,
+        body: Option<Value>,
         endpoint: Option<&str>,
     ) -> Result<Vec<u8>, Error> {
         let body = body.map(|body| serde_json::to_vec(&body).unwrap());
@@ -269,11 +268,7 @@ impl<A: Authenticator> ChatClient<A> {
             if body.is_some() {
                 headers.insert("content-type", HeaderValue::from_static("application/json"));
             }
-            headers.insert("x-ms-client-type", HeaderValue::from_static("web"));
-            headers.insert(
-                "x-ms-client-version",
-                HeaderValue::from_str(&teams_auth::client_version()).unwrap(),
-            );
+            teams_auth::net::insert_web_client_headers(&mut headers);
             headers.insert(
                 "x-ms-session-id",
                 HeaderValue::from_str(&self.session_id).unwrap(),
@@ -377,42 +372,36 @@ impl Entry {
 
 /// Presences UPS pushed on `/unifiedPresenceService`: `{"presence": [entry…]}` or a single entry.
 pub fn pushed_presences(body: &str) -> Result<Vec<Presence>, Error> {
-    let decode = |source| Error::Decode {
-        endpoint: "unifiedPresenceService",
-        source,
+    const ENDPOINT: &str = "unifiedPresenceService";
+    let mut value: Value =
+        serde_json::from_str(body).map_err(|source| Error::Decode { endpoint: ENDPOINT, source })?;
+    let entries = match value.get_mut("presence").map(Value::take) {
+        Some(Value::Array(entries)) => entries,
+        Some(entry @ Value::Object(_)) => vec![entry],
+        // Taking anything but an array or an object leaves the shape as it was.
+        _ => return Err(Error::unexpected(ENDPOINT, &value)),
     };
-    let value: serde_json::Value = serde_json::from_str(body).map_err(decode)?;
-    let entries = match value.get("presence") {
-        Some(serde_json::Value::Array(entries)) => entries.clone(),
-        Some(entry @ serde_json::Value::Object(_)) => vec![entry.clone()],
-        _ => {
-            let shape = crate::fun::shape(&value);
-            return Err(decode(serde::de::Error::custom(format!("unexpected answer {shape}"))));
-        }
-    };
-    let entries: Vec<Entry> = serde_json::from_value(entries.into()).map_err(decode)?;
+    let entries: Vec<Entry> = serde_json::from_value(Value::Array(entries))
+        .map_err(|source| Error::Decode { endpoint: ENDPOINT, source })?;
     Ok(entries.into_iter().filter_map(Entry::presence).collect())
 }
 
 /// MRIs of `addStatuses` with `Success`; the others are left to polling, as `gatherSubscriptionResults`.
 fn subscribed(bytes: &[u8]) -> Result<Vec<String>, Error> {
-    let decode = |source| Error::Decode {
-        endpoint: "subscribePresence",
-        source,
-    };
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(decode)?;
-    let Some(statuses) = value.get("addStatuses").and_then(|s| s.as_array()) else {
-        let shape = crate::fun::shape(&value);
-        return Err(decode(serde::de::Error::custom(format!("unexpected answer {shape}"))));
+    const ENDPOINT: &str = "subscribePresence";
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|source| Error::Decode { endpoint: ENDPOINT, source })?;
+    let Some(statuses) = value.get("addStatuses").and_then(Value::as_array) else {
+        return Err(Error::unexpected(ENDPOINT, &value));
     };
     // `status` comes as a number or a string (`parseInt`).
-    let status = |s: &serde_json::Value| match s {
-        serde_json::Value::String(s) => s.parse().ok(),
+    let status = |s: &Value| match s {
+        Value::String(s) => s.parse().ok(),
         s => s.as_u64(),
     };
     Ok(statuses
         .iter()
-        .filter(|s| s.get("status").and_then(status) == Some(u64::from(SUBSCRIBED)))
+        .filter(|s| s.get("status").and_then(status) == Some(SUBSCRIBED))
         .filter_map(|s| Some(s.get("mri")?.as_str()?.to_owned()))
         .collect())
 }

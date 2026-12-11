@@ -1155,28 +1155,28 @@ impl App {
             _ => Task::none(),
         }
     }
-    /// A pasted image of the draft, once on AMS.
-    pub(crate) fn inline_image(&self, id: &str) -> Option<&InlineImage> {
-        self.files
-            .attachments
-            .get(&self.draft_key())?
-            .iter()
-            .find_map(|p| match &p.state {
-                PendingState::Ready(Uploaded::Image(image)) if p.id == id => Some(image),
-                _ => None,
-            })
-    }
-    /// AMS ids of the draft's pasted images, sent as the message's `amsreferences`.
-    pub(crate) fn draft_ams_references(&self) -> Vec<String> {
+    /// The draft's pasted images already on AMS, with their attachment id.
+    fn draft_images(&self) -> impl Iterator<Item = (&str, &InlineImage)> {
         self.files
             .attachments
             .get(&self.draft_key())
             .into_iter()
             .flatten()
             .filter_map(|p| match &p.state {
-                PendingState::Ready(Uploaded::Image(image)) => image.object_id().map(str::to_owned),
+                PendingState::Ready(Uploaded::Image(image)) => Some((p.id.as_str(), image)),
                 _ => None,
             })
+    }
+    /// A pasted image of the draft, once on AMS.
+    pub(crate) fn inline_image(&self, id: &str) -> Option<&InlineImage> {
+        self.draft_images()
+            .find(|(image_id, _)| *image_id == id)
+            .map(|(_, image)| image)
+    }
+    /// AMS ids of the draft's pasted images, sent as the message's `amsreferences`.
+    pub(crate) fn draft_ams_references(&self) -> Vec<String> {
+        self.draft_images()
+            .filter_map(|(_, image)| image.object_id().map(str::to_owned))
             .collect()
     }
     pub(crate) fn has_attachments(&self) -> bool {

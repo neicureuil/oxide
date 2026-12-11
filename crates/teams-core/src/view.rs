@@ -1245,11 +1245,7 @@ impl App {
         let meeting = m.messagetype == "Event/Call"
             && matches!(self.selected.as_ref(), Some(Selection::Chat(id))
                 if self.chats.iter().any(|c| &c.id == id && c.is_meeting()));
-        let run = html::Run {
-            text: self.system_text(m, meeting)?,
-            italic: true,
-            ..Default::default()
-        };
+        let run = crate::attachments::system_run(self.system_text(m, meeting)?);
         Some((vec![run.clone()], vec![html::Block::Text { runs: vec![run] }]))
     }
     /// The sentence of a call or roster event, naming its people.
@@ -1271,7 +1267,8 @@ impl App {
         if mri.eq_ignore_ascii_case(&self.me) {
             return t("core.view.you_2").into();
         }
-        self.known_name(mri).unwrap_or_else(|| "Participant".into())
+        self.known_name(mri)
+            .unwrap_or_else(|| t("core.attachments.participant").into())
     }
     /// An incoming webhook or Office 365 connector (`28:integration:<id>`), named from its channel's `connectorProfiles`.
     fn connector_name(&self, mri: &str) -> Option<String> {
@@ -1663,7 +1660,7 @@ impl App {
                     c.members
                         .iter()
                         .filter(|m| m.id != *self.me)
-                        .map(|m| m.display_name().unwrap_or("Participant"))
+                        .map(|m| m.display_name().unwrap_or(t("core.attachments.participant")))
                         .collect::<Vec<_>>()
                         .join(", ")
                 })

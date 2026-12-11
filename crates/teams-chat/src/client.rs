@@ -24,11 +24,13 @@ const VIEW: &str = "msnp24Equivalent";
 
 /// Client-side timeout of a long-poll request, as in the Teams client.
 const LONG_POLL_TIMEOUT: Duration = Duration::from_secs(90);
-/// `chatService` retry policy of the web client: `maxRetryCount`, `minRetryIntervalMs`, `maxRetryTimeMs`.
+/// `maxRetryCount` of the web client's `chatService` retry policy.
 const READ_RETRIES: u32 = 4;
+/// `minRetryIntervalMs` and `maxRetryTimeMs` of the same policy.
 const READ_RETRY_DELAY: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(300));
-/// `maxRetryCountForOfflineResponse` and `maxEndpointFallbackCount` (502 and 503 together).
+/// `maxRetryCountForOfflineResponse`.
 const OFFLINE_RETRIES: u32 = 2;
+/// `maxEndpointFallbackCount`, 502 and 503 together.
 const FALLBACK_RETRIES: u32 = 3;
 
 /// Failures of a read so far, to decide whether it is sent again as the web client would.
@@ -49,10 +51,10 @@ impl ReadRetry {
                 self.offline += 1;
                 self.offline <= OFFLINE_RETRIES
             }
-            Error::Status { status, .. }
-                if *status == http::StatusCode::BAD_GATEWAY
-                    || *status == http::StatusCode::SERVICE_UNAVAILABLE =>
-            {
+            Error::Status {
+                status: http::StatusCode::BAD_GATEWAY | http::StatusCode::SERVICE_UNAVAILABLE,
+                ..
+            } => {
                 self.fallbacks += 1;
                 self.fallbacks <= FALLBACK_RETRIES
             }

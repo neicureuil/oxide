@@ -1365,10 +1365,10 @@ fn a_team_avatar_asks_for_its_group_picture() {
         .unwrap(),
     );
     assert_eq!(
-        app.team_picture("19:t@thread.tacv2"),
+        app.team_picture_source("19:t@thread.tacv2"),
         Some(("g1".into(), "e1".into()))
     );
-    assert_eq!(app.team_picture("8:orgid:a"), None);
+    assert_eq!(app.team_picture_source("8:orgid:a"), None);
 }
 #[test]
 fn startup_delta_merges_into_the_lists_and_keeps_its_token() {

@@ -155,10 +155,7 @@ impl<A: Authenticator> ChatClient<A> {
         let mut headers = HeaderMap::new();
         self.auth.authorize(Service::Ams, &mut headers).await?;
         // AMS answers 400 to object creation without it.
-        headers.insert(
-            "x-ms-client-version",
-            http::HeaderValue::from_str(&teams_auth::client_version()).unwrap(),
-        );
+        headers.insert("x-ms-client-version", teams_auth::net::client_version_header());
         let response = self
             .http
             .post(Url::parse(&format!("{base}/v1/objects/"))?)

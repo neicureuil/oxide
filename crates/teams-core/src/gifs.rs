@@ -130,7 +130,7 @@ impl App {
                 gifs.view.query = query.clone();
                 gifs.view.loading = true;
                 gifs.view.error = None;
-                let lang = crate::emoji::locale();
+                let lang = teams_i18n::locale();
                 // `giphyRatingType` defaults to Moderate in the messaging policy.
                 let rating = teams_chat::giphy_rating(Some("Moderate"));
                 Task::perform(

@@ -114,8 +114,22 @@ pub fn select(this: &mut Oxide, id: &str, cx: &mut Context<Oxide>) {
     send(this, CalendarAction::Select { id: id.to_owned() });
 }
 
+/// Answers the invitation with the note typed, for the whole series when chosen.
+pub fn respond(this: &Oxide, response: &str, cx: &mut Context<Oxide>) {
+    let series = this.ui.calendar.whole_series;
+    let message = take_note(this, cx);
+    send(
+        this,
+        CalendarAction::Respond {
+            response: response.to_owned(),
+            series,
+            message,
+        },
+    );
+}
+
 /// The note typed for the selected event, emptied once read.
-pub fn take_note(this: &Oxide, cx: &mut Context<Oxide>) -> String {
+fn take_note(this: &Oxide, cx: &mut Context<Oxide>) -> String {
     this.ui.calendar.note.update(cx, |input, cx| {
         let note = input.text().to_owned();
         input.set_text("", None, cx);
@@ -1064,18 +1078,7 @@ pub fn debug_step(
         "edit" => send(this, CalendarAction::Edit { series: false }),
         "edit-series" => send(this, CalendarAction::Edit { series: true }),
         "series" => this.ui.calendar.whole_series = !this.ui.calendar.whole_series,
-        "respond" => {
-            let series = this.ui.calendar.whole_series;
-            let message = take_note(this, cx);
-            send(
-                this,
-                CalendarAction::Respond {
-                    response: arg.to_owned(),
-                    series,
-                    message,
-                },
-            );
-        }
+        "respond" => respond(this, arg, cx),
         "cancel" => this.ui.calendar.destructive = Some(Destructive::Cancel),
         "delete" => this.ui.calendar.destructive = Some(Destructive::Delete),
         "confirm" => confirm_destructive(this, cx),

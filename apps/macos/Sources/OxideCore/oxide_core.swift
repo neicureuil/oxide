@@ -1396,8 +1396,7 @@ public protocol OxideCoreProtocol: AnyObject, Sendable {
     func setActive(active: Bool) 
     
     /**
-     * No input for 5 minutes or the session locked (`idle`), the window out of sight (`hidden`).
-     * Presence and read receipts follow it; banners still follow [`Self::set_active`].
+     * Idle (5 minutes without input, or locked) and hidden window, for presence and read receipts; banners follow [`Self::set_active`].
      */
     func setUserActivity(idle: Bool, hidden: Bool) 
     
@@ -1505,8 +1504,7 @@ open func setActive(active: Bool)  {try! rustCall() {
 }
     
     /**
-     * No input for 5 minutes or the session locked (`idle`), the window out of sight (`hidden`).
-     * Presence and read receipts follow it; banners still follow [`Self::set_active`].
+     * Idle (5 minutes without input, or locked) and hidden window, for presence and read receipts; banners follow [`Self::set_active`].
      */
 open func setUserActivity(idle: Bool, hidden: Bool)  {try! rustCall() {
         uniffiCallStatus in
@@ -20527,7 +20525,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_teams_core_checksum_method_oxidecore_set_active() != 52625) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_teams_core_checksum_method_oxidecore_set_user_activity() != 64196) {
+    if (uniffi_teams_core_checksum_method_oxidecore_set_user_activity() != 17457) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_teams_core_checksum_method_oxidecore_take_avatar() != 53920) {

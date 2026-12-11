@@ -1,6 +1,6 @@
 //! Settings of the web client's `config-prod` bundle, cached for a week in `~/Library/Caches/Oxide/web-config.json` (stale copy kept offline).
 use std::path::PathBuf;
-use std::sync::RwLock;
+use std::sync::{Once, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,6 @@ pub struct WebConfig {
     /// `stickerUrlConfig.cdnVersion`, the `v=` of sticker images.
     pub sticker_cdn_version: Option<String>,
     /// The page's `__VERSION__`, the build in the web client's `x-ms-client-version`.
-    #[serde(default)]
     pub build_version: Option<String>,
     /// Unix seconds of the download.
     fetched_at: u64,
@@ -44,30 +43,35 @@ impl WebConfig {
 }
 
 static CURRENT: RwLock<Option<WebConfig>> = RwLock::new(None);
+static CACHE_READ: Once = Once::new();
 /// One download at a time: the others then find it fresh.
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The configuration last read, in this run or from the cache, however old.
 pub fn current() -> Option<WebConfig> {
-    let memory = CURRENT
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    memory.or_else(|| {
-        let cached = read_cache()?;
-        set(cached.clone());
-        Some(cached)
-    })
+    read(WebConfig::clone)
 }
 
 /// The page's `__VERSION__` last read, without copying the rest of the configuration.
 pub fn build_version() -> Option<String> {
-    let memory = CURRENT
+    read(|config| config.build_version.clone())?
+}
+
+/// The configuration in memory, completed from the disk cache on the first call only.
+fn read<T>(f: impl FnOnce(&WebConfig) -> T) -> Option<T> {
+    CACHE_READ.call_once(|| {
+        if let Some(cached) = read_cache() {
+            CURRENT
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert(cached);
+        }
+    });
+    CURRENT
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
-        .map(|config| config.build_version.clone());
-    memory.unwrap_or_else(|| current()?.build_version)
+        .map(f)
 }
 
 /// [`current`] while less than a week old, else downloaded again; the old copy when the download fails.

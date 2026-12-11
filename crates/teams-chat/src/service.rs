@@ -73,11 +73,7 @@ impl<A: Authenticator> ChatClient<A> {
             }
             // Common headers of the web client's service calls.
             if matches!(service, Service::Csa | Service::MiddleTier) {
-                headers.insert("x-ms-client-type", HeaderValue::from_static("web"));
-                headers.insert(
-                    "x-ms-client-version",
-                    HeaderValue::from_str(&teams_auth::client_version()).unwrap(),
-                );
+                teams_auth::net::insert_web_client_headers(&mut headers);
             }
             if service == Service::Csa {
                 headers.insert("x-ms-user-type", HeaderValue::from_static("real-user"));

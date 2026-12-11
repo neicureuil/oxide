@@ -235,7 +235,7 @@
     "fr": "Accès à l’appel refusé.",
     "en": "Access to the call was denied."
   },
-  "calling.session.answered_elsewhere": {
+  "calling.session.answered_on_another_device_or": {
     "fr": "Appel pris sur un autre appareil ou par quelqu’un d’autre.",
     "en": "Answered on another device or by someone else."
   },
@@ -685,7 +685,7 @@
   },
   "core.attachments.call_missed": {
     "fr": "Appel manqué",
-    "en": "Call missed"
+    "en": "Missed call"
   },
   "core.attachments.call_started": {
     "fr": "Appel démarré.",

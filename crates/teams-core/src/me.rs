@@ -390,7 +390,9 @@ impl App {
                     return read;
                 }
                 // `processAppStateChange`: a heartbeat at once, and back at the desk the endpoint is Available again.
-                let republish = became_active && self.me_state.call == CallPresence::None;
+                let me = &*self.me_state;
+                // An endpoint not yet published is by the heartbeat itself.
+                let republish = became_active && me.call == CallPresence::None && me.published;
                 Task::batch([
                     read,
                     self.presence_heartbeat(true),
@@ -488,8 +490,7 @@ impl App {
             move |r| Msg::Me(MeMsg::Endpoint(generation, true, r)),
         )
     }
-    /// Keeps the endpoint alive (`activityReporting: Direct` heartbeat), republishing it when UPS forgot it.
-    /// `now` skips the 120 s wait, as on a change of activity.
+    /// Keeps the endpoint alive (`activityReporting: Direct` heartbeat), republishing it when forgotten; `now` skips the 120 s wait.
     pub(crate) fn presence_heartbeat(&mut self, now: bool) -> Task<Msg> {
         let Some(client) = self.client.clone() else {
             return Task::none();
@@ -520,7 +521,7 @@ impl App {
         )
     }
     /// This app's presence endpoint id, the one subscriptions belong to.
-    pub(crate) fn presence_endpoint_id(&mut self) -> String {
+    pub(crate) fn ensure_presence_endpoint_id(&mut self) -> String {
         self.me_state.endpoint().to_owned()
     }
     /// The endpoint to remove when signing out, if one was published.

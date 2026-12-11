@@ -596,7 +596,7 @@ impl Inner {
         L: Fn(&'static str) -> F + Send + 'static,
         F: Future<Output = bool> + Send,
     {
-        let locale = emoji::locale();
+        let locale = teams_i18n::locale();
         if has(locale) {
             return;
         }
@@ -735,8 +735,7 @@ impl OxideCore {
             changed
         });
     }
-    /// No input for 5 minutes or the session locked (`idle`), the window out of sight (`hidden`).
-    /// Presence and read receipts follow it; banners still follow [`Self::set_active`].
+    /// Idle (5 minutes without input, or locked) and hidden window, for presence and read receipts; banners follow [`Self::set_active`].
     pub fn set_user_activity(&self, idle: bool, hidden: bool) {
         self.inner
             .queue(Event::Msg(Msg::Me(app::me::MeMsg::Activity { idle, hidden })));

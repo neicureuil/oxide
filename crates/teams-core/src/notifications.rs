@@ -913,7 +913,7 @@ impl App {
             }
             Incoming::Request(request) => return self.pushed_message(&request),
             // Pushes were dropped: reload what they would have changed.
-            Incoming::MessageLoss => return Task::batch([self.catch_up(), self.presence_lost()]),
+            Incoming::MessageLoss => return Task::batch([self.catch_up(), self.renew_presence_subscriptions()]),
             Incoming::Diagnostic(_) => return Task::none(),
         };
         if change.drops_socket() {
@@ -975,22 +975,21 @@ impl App {
                 let Some(message) = message else {
                     return Task::none();
                 };
-                let conv = message.conversation_id().map(str::to_owned);
-                let refresh = if conv
-                    .as_ref()
-                    .is_some_and(|c| self.selected.as_ref().is_some_and(|s| s.id() == c))
-                {
+                let Some(conv) = message.conversation_id() else {
+                    return Task::none();
+                };
+                let refresh = if self.selected.as_ref().is_some_and(|s| s.id() == conv) {
                     self.load_feed(false)
                 } else {
                     Task::none()
                 };
                 // A streamed answer is announced once, when its final text replaces the partial one.
-                let notify = match conv {
-                    Some(conv) if stream_type(&message) == Some("Final") => self
-                        .message_candidate(&conv, &message)
+                let notify = if stream_type(&message) == Some("Final") {
+                    self.message_candidate(conv, &message)
                         .map(|c| self.consider(c))
-                        .unwrap_or_else(Task::none),
-                    _ => Task::none(),
+                        .unwrap_or_else(Task::none)
+                } else {
+                    Task::none()
                 };
                 Task::batch([refresh, notify])
             }
@@ -1117,15 +1116,12 @@ impl App {
         if kind_text == "Event/Call" {
             return self.meeting_started_candidate(conv, message);
         }
+        // Urgent messages notify through their `priority` activity, which repeats them.
         if !(kind_text == "Text" || kind_text.starts_with("RichText"))
             || is_channel_id(conv)
             || streaming(message)
+            || conversation::Importance::of(message) == conversation::Importance::Urgent
         {
-            return None;
-        }
-        let urgent = conversation::Importance::of(message) == conversation::Importance::Urgent;
-        // Urgent messages notify through their `priority` activity, which repeats them.
-        if urgent {
             return None;
         }
         let me = self.me.as_str();
@@ -1173,7 +1169,7 @@ impl App {
                     .or(message.composetime.as_deref()),
             )
             .unwrap_or_else(|| Utc::now().timestamp_millis()),
-            urgent,
+            urgent: false,
             deleted: message.is_deleted(),
             // Chat toasts follow the preferences: the web reads `displayBanner` only for channel activities.
             display_banner: None,
@@ -1222,7 +1218,6 @@ impl App {
         let reply_chain = activity::field(&data, "sourceReplyChainId");
         let kind = match (kind_text.as_str(), subtype.as_str()) {
             ("mentionInChat", "everyone") => Kind::EveryoneMention,
-            ("mentionInChat", "nearby") => Kind::Other(Some("MentionInChat_Nearby")),
             ("mentionInChat" | "mention" | "mentions", "person" | "mention" | "") => {
                 Kind::PersonalMention
             }
@@ -1235,9 +1230,8 @@ impl App {
                 Kind::FollowedThreadReply
             }
             ("follow", "channelReplyMessage") => Kind::ChannelReply,
-            ("priority", _) => Kind::Other(None),
             // Graph apps (meeting invitations…): on unless their own `userGraphSettings`, not read here, turn them off.
-            ("msGraph", _) => Kind::Other(None),
+            ("priority" | "msGraph", _) => Kind::Other(None),
             (kind, sub) => Kind::Other(Some(activity::toast_setting(kind, sub)?)),
         };
         let channel = is_channel_id(&source);
@@ -1245,11 +1239,7 @@ impl App {
         let preview = activity::field(&data, "messagePreview");
         let label = activity::label(&kind_text);
         let topic = activity::field(&data, "sourceThreadTopic");
-        let place = if channel {
-            self.channel_place(&source)
-        } else {
-            None
-        };
+        let place = self.channel_place(&source);
         Some(Candidate {
             kind,
             message_id: if kind == Kind::Reaction || source_message.is_empty() {

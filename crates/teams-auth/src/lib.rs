@@ -5,7 +5,7 @@ pub mod diagnostics;
 mod login;
 pub mod net;
 pub mod web_config;
-pub use login::{LoginAttempt, RefreshTokenStore, TeamsAuthenticator};
+pub use login::{LoginAttempt, RefreshTokenStore, TOKEN_WARMING, TeamsAuthenticator};
 
 use std::collections::HashMap;
 use std::future::Future;

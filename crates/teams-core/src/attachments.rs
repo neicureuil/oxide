@@ -255,16 +255,7 @@ fn body(message: &Message) -> html::Document {
             name: &Context::bare,
         },
     ) {
-        html::Document::new(
-            vec![Block::Text {
-                runs: vec![html::Run {
-                    text: summary,
-                    italic: true,
-                    ..Default::default()
-                }],
-            }],
-            vec![],
-        )
+        html::Document::new(vec![Block::Text { runs: vec![system_run(summary)] }], vec![])
     } else {
         html::parse(&message.content)
     };
@@ -275,6 +266,14 @@ fn body(message: &Message) -> html::Document {
         doc = html::Document::new(blocks, std::mem::take(&mut doc.images));
     }
     doc
+}
+/// A system message's sentence, in italics.
+pub(crate) fn system_run(text: String) -> html::Run {
+    html::Run {
+        text,
+        italic: true,
+        ..Default::default()
+    }
 }
 /// What a system message's sentence needs from the app.
 pub(crate) struct Context<'a> {
@@ -313,13 +312,10 @@ pub(crate) fn system_summary(message: &Message, ctx: &Context<'_>) -> Option<Str
             .unwrap_or_else(|| t("core.attachments.participants_were_added").into()),
         "DeleteMember" => removed(message, ctx)
             .unwrap_or_else(|| t("core.attachments.a_participant_left_the_conversation").into()),
-        "MemberJoined" | "MemberLeft" => joined_or_left(message, ctx).unwrap_or_else(|| {
-            if event == "MemberJoined" {
-                t("core.attachments.participants_were_added").into()
-            } else {
-                t("core.attachments.a_participant_left_the_conversation").into()
-            }
-        }),
+        "MemberJoined" => joined_or_left(message, ctx, true)
+            .unwrap_or_else(|| t("core.attachments.participants_were_added").into()),
+        "MemberLeft" => joined_or_left(message, ctx, false)
+            .unwrap_or_else(|| t("core.attachments.a_participant_left_the_conversation").into()),
         "TopicUpdate" => match tag("value").filter(|v| !v.is_empty()) {
             Some(topic) => tf!("core.attachments.conversation_renamed", topic = topic),
             None => t("core.attachments.conversation_renamed_2").into(),
@@ -433,7 +429,7 @@ fn removed(message: &Message, ctx: &Context<'_>) -> Option<String> {
     })
 }
 /// Meeting roster changes carry JSON: `{"members":[{"id","friendlyname"}]}`.
-fn joined_or_left(message: &Message, ctx: &Context<'_>) -> Option<String> {
+fn joined_or_left(message: &Message, ctx: &Context<'_>, joined: bool) -> Option<String> {
     let value: Value = serde_json::from_str(&message.content).ok()?;
     let names: Vec<_> = value["members"]
         .as_array()?
@@ -443,20 +439,22 @@ fn joined_or_left(message: &Message, ctx: &Context<'_>) -> Option<String> {
             Some((ctx.name)(id, m["friendlyname"].as_str().filter(|n| !n.is_empty())))
         })
         .collect();
+    if names.is_empty() {
+        return None;
+    }
     let people = people(&names);
-    Some(match (message.messagetype.ends_with("MemberJoined"), names.len()) {
-        (_, 0) => return None,
-        (true, 1) => tf!("core.attachments.member_joined_one", people = people),
-        (true, _) => tf!("core.attachments.member_joined_many", people = people),
-        (false, 1) => tf!("core.attachments.no_access_one", people = people),
-        (false, _) => tf!("core.attachments.no_access_many", people = people),
+    Some(match (joined, names.len() == 1) {
+        (true, true) => tf!("core.attachments.member_joined_one", people = people),
+        (true, false) => tf!("core.attachments.member_joined_many", people = people),
+        (false, true) => tf!("core.attachments.no_access_one", people = people),
+        (false, false) => tf!("core.attachments.no_access_many", people = people),
     })
 }
 /// « Appel terminé 1 min 5 s », or « Appel manqué » for a 1:1 call nobody else joined that I did not start.
 fn call_ended(message: &Message, ctx: &Context<'_>) -> String {
-    let leaves = leaves(&message.content);
-    let participants = leaves.iter().filter(|(tag, _)| tag == "name").count();
-    let duration = leaves
+    let parts = leaves(&message.content);
+    let participants = parts.iter().filter(|(tag, _)| tag == "name").count();
+    let duration = parts
         .iter()
         .rev()
         .find(|(tag, _)| tag == "duration")

@@ -107,7 +107,7 @@ impl<T> ByLocale<T> {
     /// The catalog of the app's language, or of the other one while it downloads.
     pub(crate) fn current(&self) -> Option<Arc<T>> {
         let catalogs = self.0.read().unwrap_or_else(|e| e.into_inner());
-        let locale = locale();
+        let locale = teams_i18n::locale();
         catalogs
             .iter()
             .find(|(l, _)| *l == locale)
@@ -133,7 +133,6 @@ pub fn set_cache_dir(path: PathBuf) {
     let _ = CACHE_DIR.set(path);
 }
 /// The manifest of the app's language.
-pub(crate) use teams_i18n::locale;
 fn current() -> Option<Arc<Catalog>> {
     #[cfg(test)]
     tests::install_fixture();

@@ -284,7 +284,7 @@ impl App {
                 };
                 state.view.apps_loading = true;
                 state.apps_for = chat.clone();
-                let language = crate::emoji::locale();
+                let language = teams_i18n::locale();
                 Task::perform(
                     async move {
                         client
@@ -335,10 +335,13 @@ impl App {
             ExtensionsAction::Search { query } => self.extension_search(query),
             ExtensionsAction::SignInCode { code } => {
                 let code = code.trim();
+                if code.is_empty() {
+                    return Task::none();
+                }
                 let Some((name, mut value, step)) = self.extensions.last_invoke.clone() else {
                     return Task::none();
                 };
-                let Some(fields) = value.as_object_mut().filter(|_| !code.is_empty()) else {
+                let Some(fields) = value.as_object_mut() else {
                     return Task::none();
                 };
                 fields.insert("state".into(), json!(code));

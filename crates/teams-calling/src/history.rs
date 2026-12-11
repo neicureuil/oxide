@@ -15,13 +15,16 @@ pub struct LogMessage<'a> {
 /// Conversation that stores the personal call logs.
 pub const CALL_LOGS: &str = "48:calllogs";
 
+/// `teamsEchoBotMri` of the production configuration.
+pub const ECHO_BOT_MRI: &str = "28:cf28171e-fcfd-47e4-a1d6-79460b0b3ca0";
+
 /// Numbers and bots the web client never shows (`callLogsBlacklistedMRIs`).
 const HIDDEN: [&str; 5] = [
     "4:*11",
     "4:*12",
     "4:*13",
     "28:72679538-1a2c-4dde-9484-3c2dc6b4d88e",
-    "28:cf28171e-fcfd-47e4-a1d6-79460b0b3ca0",
+    ECHO_BOT_MRI,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

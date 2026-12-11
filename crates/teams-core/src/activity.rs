@@ -85,14 +85,11 @@ impl Bookmark {
     /// `getActivityReadStatusByMessageVersionAndClientReadTime`, without the item's own `isread`.
     fn reads(&self, data: &Value, version: i64) -> bool {
         let kind = field(data, "activityType");
-        let at = if BOOKMARK_SUBTYPES.contains(&field(data, "activitySubtype").as_str()) {
-            if CHAT_TYPES.contains(&kind.as_str()) {
-                self.chat.max(self.activity)
-            } else if CHANNEL_TYPES.contains(&kind.as_str()) {
-                self.channel.max(self.activity)
-            } else {
-                self.activity
-            }
+        let bookmarked = BOOKMARK_SUBTYPES.contains(&field(data, "activitySubtype").as_str());
+        let at = if bookmarked && CHAT_TYPES.contains(&kind.as_str()) {
+            self.chat.max(self.activity)
+        } else if bookmarked && CHANNEL_TYPES.contains(&kind.as_str()) {
+            self.channel.max(self.activity)
         } else {
             self.activity
         };
@@ -100,10 +97,7 @@ impl Bookmark {
     }
     /// `appConsumptionHorizon` user preference: `{chat, channel}`, possibly as a JSON string.
     pub(crate) fn set_app_horizon(&mut self, value: &Value) {
-        let value = match value {
-            Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
-            other => other.clone(),
-        };
+        let value = json_or_string(value);
         self.chat = value.get("chat").and_then(stamp).unwrap_or(self.chat);
         self.channel = value.get("channel").and_then(stamp).unwrap_or(self.channel);
     }
@@ -288,6 +282,7 @@ pub(crate) fn disabled(data: &Value) -> bool {
 /// `toastSettings` key of the other activities the web toasts (off when unset); `None` for those it never toasts.
 pub(crate) fn toast_setting(kind: &str, subtype: &str) -> Option<&'static str> {
     Some(match (kind, subtype) {
+        ("mentionInChat", "nearby") => "MentionInChat_Nearby",
         ("teamMembershipChange", "addedToSharedChannel") => {
             "TeamMembershipChange_AddedToSharedChannel"
         }
@@ -310,18 +305,21 @@ pub(crate) fn toast_setting(kind: &str, subtype: &str) -> Option<&'static str> {
 }
 /// `activityContext`, an object or a JSON string.
 pub(crate) fn activity_context(data: &Value) -> Value {
-    match data.get("activityContext") {
-        Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::Null),
-        Some(value) => value.clone(),
-        None => Value::Null,
+    data.get("activityContext")
+        .map(json_or_string)
+        .unwrap_or(Value::Null)
+}
+/// A JSON value, or the JSON a string carries (`Null` if unreadable).
+fn json_or_string(value: &Value) -> Value {
+    match value {
+        Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+        other => other.clone(),
     }
 }
 /// `templateParameters`: a list of `{name, value}`, possibly as a JSON string.
 fn template_parameters(context: &Value) -> Vec<(String, String)> {
-    let value = match context.get("templateParameters") {
-        Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::Null),
-        Some(value) => value.clone(),
-        None => return Vec::new(),
+    let Some(value) = context.get("templateParameters").map(json_or_string) else {
+        return Vec::new();
     };
     match value {
         Value::Array(items) => items

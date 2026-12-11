@@ -17,7 +17,7 @@ const UNKNOWN_EMAILS: [&str; 2] = [
 ];
 
 /// A chat member to grant access to, as `SharepointShareService` reads it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Invitee {
     pub object_id: Option<String>,
     pub email: String,
@@ -34,14 +34,13 @@ pub enum Recipient {
 
 /// `_shouldUseOId` and `getEmailOrOidRecipients`: object ids, or emails for all once a member is federated or lacks an object id.
 pub fn recipients(members: &[Invitee], file_name: &str) -> Vec<Recipient> {
-    let email = |m: &&Invitee| !m.email.is_empty() && !UNKNOWN_EMAILS.contains(&m.email.as_str());
     let image = matches!(
         crate::extension(file_name).as_str(),
         "jpg" | "jpeg" | "png" | "gif"
     );
     let invited: Vec<&Invitee> = members
         .iter()
-        .filter(|m| email(m) || m.object_id.is_some())
+        .filter(|m| has_email(m) || m.object_id.is_some())
         // `enableGuestUserRemovalForImageSharing`.
         .filter(|m| !image || (!m.guest && !m.federated))
         .collect();
@@ -51,9 +50,13 @@ pub fn recipients(members: &[Invitee], file_name: &str) -> Vec<Recipient> {
         .into_iter()
         .filter_map(|m| match &m.object_id {
             Some(oid) if by_object_id => Some(Recipient::ObjectId(oid.clone())),
-            _ => email(&m).then(|| Recipient::Email(m.email.clone())),
+            _ => has_email(m).then(|| Recipient::Email(m.email.clone())),
         })
         .collect()
+}
+
+fn has_email(member: &Invitee) -> bool {
+    !member.email.is_empty() && !UNKNOWN_EMAILS.contains(&member.email.as_str())
 }
 
 /// Result of an invite: the link the message carries.
@@ -66,30 +69,26 @@ pub struct Shared {
     pub partial_error: Option<String>,
 }
 
-fn read(value: &Value, shared: &mut Shared) {
-    for item in value
+/// The first link granted, and the first error of the members left out.
+fn read(value: &Value) -> Shared {
+    let link = value
         .get("value")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-    {
-        let Some(link) = item.get("link").or_else(|| item.get("mainLink")) else {
-            continue;
-        };
-        if shared.share_url.is_none() {
-            shared.share_url = str_at(link, &["/webUrl"]).map(str::to_owned);
-            shared.share_id = str_at(item, &["/id"]).map(str::to_owned);
-            shared.permission_scope = str_at(link, &["/scope"]).map(str::to_owned);
-        }
-    }
-    if shared.partial_error.is_none() {
-        shared.partial_error = value
+        .filter_map(|item| Some((item, item.get("link").or_else(|| item.get("mainLink"))?)))
+        .find(|(_, link)| str_at(link, &["/webUrl"]).is_some());
+    Shared {
+        share_url: link.and_then(|(_, link)| str_at(link, &["/webUrl"])).map(str::to_owned),
+        share_id: link.and_then(|(item, _)| str_at(item, &["/id"])).map(str::to_owned),
+        permission_scope: link.and_then(|(_, link)| str_at(link, &["/scope"])).map(str::to_owned),
+        partial_error: value
             .get("failedRecipientResults")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .find_map(|f| str_at(f, &["/error/code"]))
-            .map(str::to_owned);
+            .map(str::to_owned),
     }
 }
 
@@ -138,9 +137,7 @@ impl<A: Authenticator> FilesClient<A> {
                 Body::Json(body),
             )
             .await?;
-        let mut shared = Shared::default();
-        read(&value, &mut shared);
-        Ok(shared)
+        Ok(read(&value))
     }
 }
 
@@ -150,17 +147,13 @@ mod tests {
 
     #[test]
     fn reads_the_first_link_and_partial_failures() {
-        let mut shared = Shared::default();
-        read(
-            &json!({
-                "value": [
-                    {"id": "perm1", "grantedToIdentitiesV2": []},
-                    {"id": "perm2", "link": {"webUrl": "https://c-my.sharepoint.com/:w:/g/personal/a/E1", "scope": "users"}}
-                ],
-                "failedRecipientResults": [{"error": {"code": "invalidRecipient"}}]
-            }),
-            &mut shared,
-        );
+        let shared = read(&json!({
+            "value": [
+                {"id": "perm1", "grantedToIdentitiesV2": []},
+                {"id": "perm2", "link": {"webUrl": "https://c-my.sharepoint.com/:w:/g/personal/a/E1", "scope": "users"}}
+            ],
+            "failedRecipientResults": [{"error": {"code": "invalidRecipient"}}]
+        }));
         assert_eq!(shared.share_id.as_deref(), Some("perm2"));
         assert_eq!(shared.permission_scope.as_deref(), Some("users"));
         assert_eq!(shared.partial_error.as_deref(), Some("invalidRecipient"));

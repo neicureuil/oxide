@@ -272,11 +272,7 @@ impl<A: Authenticator> CalendarClient<A> {
             |headers| {
                 headers.remove("x-skypetoken");
                 headers.insert("x-ms-migration", HeaderValue::from_static("True"));
-                headers.insert("x-ms-client-type", HeaderValue::from_static("web"));
-                headers.insert(
-                    "x-ms-client-version",
-                    HeaderValue::from_str(&teams_auth::client_version()).unwrap(),
-                );
+                net::insert_web_client_headers(headers);
                 headers.insert(
                     "x-client-ui-language",
                     HeaderValue::from_static(teams_i18n::locale()),
@@ -412,13 +408,13 @@ impl<A: Authenticator> CalendarClient<A> {
         .await
         .map(drop)
     }
-    /// `comment` is the message sent to the organizer with the answer.
-    pub async fn respond(&self, id: &str, response: Response, comment: &str) -> Result<(), Error> {
-        self.respond_with(id, response, true, comment).await
+    /// `message` is sent to the organizer with the answer.
+    pub async fn respond(&self, id: &str, response: Response, message: &str) -> Result<(), Error> {
+        self.respond_with(id, response, true, message).await
     }
     /// `notify: false` doesn't tell the organizer, as the web client does for the exception it answers before its series.
-    pub async fn respond_with(&self, id: &str, response: Response, notify: bool, comment: &str) -> Result<(), Error> {
-        self.request(Method::PUT, self.event_url(id, "respond")?, Some(json!({"responseType":response.wire(),"sendResponse":notify,"comment":comment}))).await.map(drop)
+    pub async fn respond_with(&self, id: &str, response: Response, notify: bool, message: &str) -> Result<(), Error> {
+        self.request(Method::PUT, self.event_url(id, "respond")?, Some(json!({"responseType":response.wire(),"sendResponse":notify,"comment":message}))).await.map(drop)
     }
 }
 

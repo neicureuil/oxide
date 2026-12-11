@@ -82,11 +82,8 @@ impl Callbacks {
     /// Every call callback, keyed like `fw`: by the path's second-to-last segment (`call` for the slash-less one).
     fn every_call_link(&self) -> Value {
         let links = CALL_PATHS.iter().map(|path| {
-            let segments: Vec<&str> = path.split('/').collect();
-            (
-                segments[segments.len() - 2].to_owned(),
-                json!(self.url(path)),
-            )
+            let key = path.rsplit('/').nth(1).unwrap_or_default().to_owned();
+            (key, json!(self.url(path)))
         });
         Value::Object(links.collect())
     }
@@ -375,11 +372,14 @@ pub fn reject() -> Value {
 }
 
 /// Leaving: `POST` on `links.leave`.
+/// `CALL_END_PHRASE.LOCAL_USER_INITIATED`, with code 487 (CANCEL) for an unanswered call.
+pub const LOCAL_USER_INITIATED: &str = "CallEndReasonLocalUserInitiated";
+
 pub fn leave(local: &Local) -> Value {
     json!({
         "participants": {"from": local.from()},
         "conversationTransactionEnd": {"reason": "noError", "code": 0, "phrase": "ConversationEndNoModality"},
-        "callTransactionEnd": call_end(0, 0, "CallEndReasonLocalUserInitiated"),
+        "callTransactionEnd": call_end(0, 0, LOCAL_USER_INITIATED),
     })
 }
 

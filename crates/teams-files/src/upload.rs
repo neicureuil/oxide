@@ -52,11 +52,10 @@ pub(crate) fn guid(id: &str) -> Result<&str, Error> {
 }
 /// Next name tried on a conflict, as the web's `addStub` retry: `Rapport.DOCX` → `Rapport 1.docx` → `Rapport 2.docx`.
 fn renamed(name: &str) -> String {
-    let stem = match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => stem,
-        _ => name,
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => (stem, ext.to_ascii_lowercase()),
+        _ => (name, String::new()),
     };
-    let ext = crate::extension(name);
     let (stem, n) = stem
         .rsplit_once(char::is_whitespace)
         .filter(|(_, n)| !n.starts_with('0'))
@@ -391,7 +390,7 @@ mod tests {
         assert_eq!(renamed("Rapport 1.docx"), "Rapport 2.docx");
         assert_eq!(renamed("v 0.tar.gz"), "v 0.tar 1.gz");
         assert_eq!(renamed("README"), "README 1");
-        assert_eq!(renamed(".env"), ".env 1.env");
+        assert_eq!(renamed(".env"), ".env 1");
         assert!(valid_name("a:b.txt").is_err());
         assert!(valid_name("ok (1).pdf").is_ok());
         assert!(guid("0fb7e6b8-1b9f-4c3e-9b39-6a0bc1f7c111").is_ok());

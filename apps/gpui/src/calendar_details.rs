@@ -211,16 +211,7 @@ pub fn panel(
                     .when(!locked, |d| {
                         d.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let series = this.ui.calendar.whole_series;
-                                let message = calendar::take_note(this, cx);
-                                send(
-                                    this,
-                                    CalendarAction::Respond {
-                                        response: value.to_owned(),
-                                        series,
-                                        message,
-                                    },
-                                );
+                                calendar::respond(this, value, cx)
                             }))
                     })
                     .child(icon(glyph, px(12.), fg))

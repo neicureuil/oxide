@@ -28,12 +28,9 @@ pub(crate) struct PresenceSubscriptions {
 impl App {
     /// The chat Trouter connected at `surl`: subscriptions start over there, as `updateTrouterUri`.
     pub(crate) fn presence_connected(&mut self, surl: &str) -> Task<Msg> {
-        self.presence_subscriptions = PresenceSubscriptions {
-            uri: Some(format!("{surl}{}", teams_realtime::PRESENCE_PATH)),
-            renewed_on_active: self.presence_subscriptions.renewed_on_active,
-            ..Default::default()
-        };
-        self.subscribe_presence(true, &self.presence_targets())
+        self.presence_disconnected();
+        self.presence_subscriptions.uri = Some(format!("{surl}{}", teams_realtime::PRESENCE_PATH));
+        self.renew_presence_subscriptions()
     }
     /// The chat Trouter is down: pushes are lost, everyone is polled until it is back.
     pub(crate) fn presence_disconnected(&mut self) {
@@ -43,8 +40,8 @@ impl App {
             ..Default::default()
         };
     }
-    /// Pushes were dropped: a renewal brings a new snapshot.
-    pub(crate) fn presence_lost(&mut self) -> Task<Msg> {
+    /// Renews every subscription from scratch, which brings a new snapshot of their presence.
+    pub(crate) fn renew_presence_subscriptions(&mut self) -> Task<Msg> {
         self.subscribe_presence(true, &self.presence_targets())
     }
     /// Back at the desk, as `processAppStateChange` does once an hour.
@@ -56,7 +53,7 @@ impl App {
             return Task::none();
         }
         subs.renewed_on_active = Some(std::time::Instant::now());
-        self.subscribe_presence(true, &self.presence_targets())
+        self.renew_presence_subscriptions()
     }
     /// Subscribes the people newly shown, renews when due, and polls those without a subscription.
     pub(crate) fn sync_presence(&mut self) -> Task<Msg> {
@@ -97,7 +94,7 @@ impl App {
         }
         subs.asked.extend(add.iter().cloned());
         subs.pending = true;
-        let endpoint = self.presence_endpoint_id();
+        let endpoint = self.ensure_presence_endpoint_id();
         let generation = self.generation;
         Task::perform(
             async move {

@@ -39,7 +39,7 @@ struct Inner {
     base: Url,
     seen: Mutex<Seen>,
     commands: broadcast::Sender<String>,
-    ack_pings: Mutex<bool>,
+    ack_events: Mutex<bool>,
     /// Handshake offers only `xhr-polling`, like the real service did for us.
     polling_only: Mutex<bool>,
     /// Frames waiting for the next long poll.
@@ -63,7 +63,7 @@ impl FakeTrouter {
             base: Url::parse(&format!("http://{addr}/")).unwrap(),
             seen: Mutex::default(),
             commands,
-            ack_pings: Mutex::new(true),
+            ack_events: Mutex::new(true),
             polling_only: Mutex::new(false),
             queue: Mutex::default(),
             queued: tokio::sync::Notify::new(),
@@ -97,8 +97,8 @@ impl FakeTrouter {
         self.0.seen.lock().unwrap().clone()
     }
     /// Whether pings and other events are acknowledged; off makes the client reconnect.
-    pub fn ack_pings(&self, ack: bool) {
-        *self.0.ack_pings.lock().unwrap() = ack;
+    pub fn ack_events(&self, ack: bool) {
+        *self.0.ack_events.lock().unwrap() = ack;
     }
     /// Offer only `xhr-polling` at the next handshakes.
     pub fn polling_only(&self, only: bool) {
@@ -234,7 +234,7 @@ async fn serve(fake: FakeTrouter, mut socket: WebSocket) {
                 // Ack events, like Trouter: `5:<n>+::{"name":"ping"}` → `6:::<n>`.
                 if let Some(packet) = crate::sio::Packet::decode(&text)
                     && packet.event_parts().is_some()
-                    && *fake.0.ack_pings.lock().unwrap()
+                    && *fake.0.ack_events.lock().unwrap()
                     && let Some(id) = packet.id
                 {
                     let _ = socket.send(Message::text(format!("6:::{id}"))).await;

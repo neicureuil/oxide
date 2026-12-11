@@ -253,6 +253,24 @@ fn page(v: &Value) -> SearchPage {
     }
 }
 
+/// Headers of the web client's Substrate (3S) calls, with its `flights`.
+pub(crate) fn substrate_headers(flights: &str) -> HeaderMap {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut headers = HeaderMap::new();
+    for (name, value) in [
+        ("x-client-flights", flights.to_owned()),
+        ("x-client-localtime", chrono::Local::now().to_rfc3339()),
+        ("client-request-id", id.clone()),
+        ("clientrequestid", id),
+        ("x-cafelatencyheaderenabled", "1".to_owned()),
+    ] {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            headers.insert(name, value);
+        }
+    }
+    headers
+}
+
 impl<A: Authenticator> ChatClient<A> {
     /// One page (25 hits) of messages matching `text` and `filters`.
     pub async fn search_messages(
@@ -264,24 +282,14 @@ impl<A: Authenticator> ChatClient<A> {
         time_zone: &str,
         language: &str,
     ) -> Result<SearchPage, Error> {
-        let mut headers = HeaderMap::new();
-        let id = uuid::Uuid::new_v4().to_string();
         let mut flights = FLIGHTS.to_owned();
         if filters.hide_bots {
             flights.push_str(",FilterBotMessagesOnTeamsFlight");
         }
-        for (name, value) in [
-            ("x-client-version", "T2.1".to_owned()),
-            ("x-client-flights", flights),
-            ("x-client-ui-language", language.to_owned()),
-            ("x-client-localtime", chrono::Local::now().to_rfc3339()),
-            ("client-request-id", id.clone()),
-            ("clientrequestid", id.clone()),
-            ("x-cafelatencyheaderenabled", "1".to_owned()),
-        ] {
-            if let Ok(value) = HeaderValue::from_str(&value) {
-                headers.insert(name, value);
-            }
+        let mut headers = substrate_headers(&flights);
+        headers.insert("x-client-version", HeaderValue::from_static("T2.1"));
+        if let Ok(language) = HeaderValue::from_str(language) {
+            headers.insert("x-client-ui-language", language);
         }
         let body = body(text, filters, page_number, cvid, time_zone);
         let response = self
