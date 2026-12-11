@@ -150,7 +150,7 @@ fn meeting_chats_open_the_prejoin_screen_and_join_with_the_chosen_devices() {
     let Some(CallKind::Meeting(meeting)) = app.call.prejoin.as_ref().map(|p| &p.kind) else {
         panic!()
     };
-    assert_eq!(meeting.thread_id, "19:meeting_abc@thread.v2");
+    assert_eq!(meeting.thread_id.as_deref(), Some("19:meeting_abc@thread.v2"));
     assert_eq!(meeting.organizer_id.as_deref(), Some("org"));
     assert_eq!(meeting.tenant_id.as_deref(), Some("ten"));
 

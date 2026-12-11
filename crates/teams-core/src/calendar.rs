@@ -184,7 +184,7 @@ impl CalendarState {
     pub(crate) fn meeting_response(&self, thread: &str) -> Option<(String, bool)> {
         self.events.iter().find_map(|e| {
             match teams_calling::MeetingLink::parse(join_url(e))? {
-                teams_calling::MeetingLink::Coordinates(m) if m.thread_id == thread => {
+                teams_calling::MeetingLink::Coordinates(m) if m.thread_id.as_deref() == Some(thread) => {
                     Some((e.my_response_type.clone(), e.is_organizer))
                 }
                 _ => None,

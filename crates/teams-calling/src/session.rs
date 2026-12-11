@@ -580,6 +580,14 @@ impl CallSession {
         if let Some(controller) = text(body.get("conversationController")) {
             self.controller = Some(controller);
         }
+        // `updateGroupChatIds`: how a meeting joined by its code learns its chat.
+        if let CallKind::Meeting(meeting) = &mut self.kind
+            && let Some(chat) = body.pointer("/activeModalities/groupChat")
+            && let Some(thread) = text(chat.get("threadId"))
+        {
+            meeting.thread_id = Some(thread);
+            meeting.message_id = text(chat.get("messageId")).unwrap_or_else(|| "0".into());
+        }
         for links in [
             body.get("links"),
             body.get("callAcceptance").and_then(|a| a.get("links")),
@@ -1397,7 +1405,7 @@ impl CallSession {
 
     fn chat_thread(&self) -> Option<&str> {
         match &self.kind {
-            CallKind::Meeting(meeting) => Some(&meeting.thread_id),
+            CallKind::Meeting(meeting) => meeting.thread_id.as_deref(),
             CallKind::Outgoing { chat_thread, .. } | CallKind::EchoTest { chat_thread, .. } => {
                 chat_thread.as_deref()
             }
@@ -1880,6 +1888,7 @@ impl CallSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{MeetingCode, MeetingLink};
     use serde_json::json;
 
     #[test]
@@ -1966,10 +1975,11 @@ mod tests {
             local(),
             Callbacks::new("https://t.example/s", "sess", "call-1"),
             CallKind::Meeting(MeetingCoordinates {
-                thread_id: "19:meeting_x@thread.v2".into(),
+                thread_id: Some("19:meeting_x@thread.v2".into()),
                 message_id: "0".into(),
                 tenant_id: Some("t".into()),
                 organizer_id: Some("o".into()),
+                code: None,
             }),
             media,
             "https://conv.example/epconv/".into(),
@@ -3132,6 +3142,33 @@ mod tests {
             json!({"links": {"addParticipant": "https://conv.example/c1/add",
                              "addParticipantAndModality": "https://conv.example/c1/addm"}}),
         );
+    }
+
+    #[test]
+    fn a_meeting_joined_by_its_code_learns_its_chat_from_the_conversation() {
+        let code = MeetingCode { code: "23456789".into(), passcode: Some("pw".into()) };
+        let mut session = CallSession::new(
+            "call-1".into(),
+            local(),
+            Callbacks::new("https://t.example/s", "sess", "call-1"),
+            CallKind::Meeting(MeetingLink::Code(code).into_coordinates()),
+            None,
+            "https://conv.example/epconv/".into(),
+        );
+        let commands = session.handle(Input::Begin);
+        let [Command::Http { body, .. }] = commands.as_slice() else { panic!("one join: {commands:?}") };
+        assert_eq!(body["groupChat"], Value::Null);
+        assert_eq!(body["meetingData"]["meetingCode"], "23456789");
+        assert_eq!(body["meetingData"]["passcode"], "pw");
+        assert_eq!(session.chat_thread(), None);
+
+        callback(
+            &mut session,
+            Scope::Conversation,
+            "conversationUpdate",
+            json!({"activeModalities": {"groupChat": {"threadId": "19:meeting_y@thread.v2", "messageId": "0"}}}),
+        );
+        assert_eq!(session.chat_thread(), Some("19:meeting_y@thread.v2"));
     }
 
     #[test]

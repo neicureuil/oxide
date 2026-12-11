@@ -734,7 +734,7 @@ impl App {
 
     fn begin_call(&mut self, kind: CallKind, title: String, video: bool, muted: bool) -> Task<Msg> {
         let meeting_chat = match &kind {
-            CallKind::Meeting(meeting) => Some(meeting.thread_id.clone()),
+            CallKind::Meeting(meeting) => meeting.thread_id.clone(),
             _ => None,
         };
         let task = self.start_call(kind, title, video, muted);
@@ -1569,17 +1569,11 @@ impl App {
     }
 
     fn meeting_link(&mut self, url: &str) -> Option<teams_calling::MeetingCoordinates> {
-        match MeetingLink::parse(url) {
-            Some(MeetingLink::Coordinates(meeting)) => Some(meeting),
-            Some(MeetingLink::Code { .. }) => {
-                self.call.error = Some(t("core.call.meet_meeting_links_are_not_supported").into());
-                None
-            }
-            None => {
-                self.call.error = Some(t("core.call.unrecognized_teams_meeting_link").into());
-                None
-            }
+        let meeting = MeetingLink::parse(url).map(MeetingLink::into_coordinates);
+        if meeting.is_none() {
+            self.call.error = Some(t("core.call.unrecognized_teams_meeting_link").into());
         }
+        meeting
     }
 
     fn prepare(&mut self, meeting: teams_calling::MeetingCoordinates, title: String) -> Task<Msg> {
@@ -1636,10 +1630,11 @@ impl App {
         }
         id.starts_with("19:meeting_")
             .then(|| teams_calling::MeetingCoordinates {
-                thread_id: id.to_owned(),
+                thread_id: Some(id.to_owned()),
                 message_id: "0".into(),
                 tenant_id: field("tenantId"),
                 organizer_id: field("organizerId"),
+                code: None,
             })
     }
 

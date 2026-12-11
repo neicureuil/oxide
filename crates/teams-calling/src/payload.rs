@@ -191,16 +191,19 @@ pub fn join(
     let mut body = json!({
         "conversationRequest": request,
         "groupContext": null,
-        "groupChat": {"threadId": meeting.thread_id, "messageId": meeting.message_id},
+        "groupChat": meeting.thread_id.as_ref().map(|id| json!({"threadId": id, "messageId": meeting.message_id})),
         "participants": {"from": local.from()},
         "capabilities": null,
         "endpointCapabilities": ENDPOINT_CAPABILITIES,
         "clientEndpointCapabilities": null,
-        "meetingInfo": {
+        "meetingInfo": meeting.code.is_none().then(|| json!({
             "tenantId": meeting.tenant_id,
             "organizerId": meeting.organizer_id,
-        },
+        })),
     });
+    if let Some(code) = &meeting.code {
+        body["meetingData"] = code.meeting_data();
+    }
     match media {
         Some(media) => body["callInvitation"] = call_invitation(callbacks, media),
         None => body["subscribe"] = json!(true),
@@ -578,10 +581,11 @@ mod tests {
     }
     fn meeting() -> MeetingCoordinates {
         MeetingCoordinates {
-            thread_id: "19:meeting_x@thread.v2".into(),
+            thread_id: Some("19:meeting_x@thread.v2".into()),
             message_id: "0".into(),
             tenant_id: Some("t".into()),
             organizer_id: Some("o".into()),
+            code: None,
         }
     }
 
@@ -609,6 +613,7 @@ mod tests {
         assert_eq!(body["groupChat"]["threadId"], "19:meeting_x@thread.v2");
         assert_eq!(body["meetingInfo"]["tenantId"], "t");
         assert_eq!(body["meetingInfo"]["organizerId"], "o");
+        assert!(body.get("meetingData").is_none());
         assert_eq!(body["participants"]["from"]["endpointId"], "ep");
         assert_eq!(body["endpointCapabilities"], 1095);
         assert_eq!(

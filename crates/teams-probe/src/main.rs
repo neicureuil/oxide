@@ -475,8 +475,13 @@ fn describe(session: &CallSession) -> String {
         .values()
         .map(|p| p.display_name.clone().unwrap_or_else(|| p.id.clone()))
         .collect();
+    let chat = match &session.kind {
+        CallKind::Meeting(meeting) if meeting.thread_id.is_some() => " ; fil de réunion connu",
+        CallKind::Meeting(_) => " ; fil de réunion inconnu",
+        _ => "",
+    };
     format!(
-        "{phase} ; {} participant(s) : {}",
+        "{phase} ; {} participant(s) : {}{chat}",
         names.len(),
         names.join(", ")
     )
@@ -488,14 +493,9 @@ async fn join(auth: Arc<TeamsAuthenticator>) -> Result<(), String> {
         .nth(2)
         .ok_or("Usage : teams-probe join <lien de réunion> [minutes]")?;
     let minutes = minutes_arg(3, 2);
-    let meeting = match teams_calling::MeetingLink::parse(&link) {
-        Some(teams_calling::MeetingLink::Coordinates(meeting)) => meeting,
-        Some(teams_calling::MeetingLink::Code { .. }) => return Err(
-            "Les liens /meet/ ne sont pas encore pris en charge : utilisez un lien meetup-join."
-                .into(),
-        ),
-        None => return Err("Lien de réunion Teams non reconnu.".into()),
-    };
+    let meeting = teams_calling::MeetingLink::parse(&link)
+        .map(teams_calling::MeetingLink::into_coordinates)
+        .ok_or("Lien de réunion Teams non reconnu.")?;
     let routes: Routes = Arc::default();
     let (config, surl, stop) = channel(auth.clone(), routes.clone(), |request| {
         println!(

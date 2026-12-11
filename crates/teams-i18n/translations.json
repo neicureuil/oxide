@@ -799,7 +799,6 @@
     "fr": "{first} et {second}",
     "en": "{first} and {second}"
   },
-
   "core.calendar.day_month": {
     "fr": "{day} {month}",
     "en": "{month} {day}"
@@ -1011,10 +1010,6 @@
   "core.call.invalid_id_to_call_8_orgid": {
     "fr": "Identifiant à appeler invalide (8:orgid:…).",
     "en": "Invalid ID to call (8:orgid:…)."
-  },
-  "core.call.meet_meeting_links_are_not_supported": {
-    "fr": "Les liens de réunion /meet/ ne sont pas encore pris en charge.",
-    "en": "/meet/ meeting links are not supported yet."
   },
   "core.call.meeting": {
     "fr": "Réunion",
