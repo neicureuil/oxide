@@ -168,16 +168,17 @@ async fn handshake(
     RawQuery(query): RawQuery,
 ) -> String {
     fake.credential(&headers);
-    let mut seen = fake.0.seen.lock().unwrap();
-    seen.origins.push(
-        headers
-            .get("origin")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_owned(),
-    );
-    seen.handshakes.push(query.unwrap_or_default());
-    drop(seen);
+    {
+        let mut seen = fake.0.seen.lock().unwrap();
+        seen.origins.push(
+            headers
+                .get("origin")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned(),
+        );
+        seen.handshakes.push(query.unwrap_or_default());
+    }
     if *fake.0.polling_only.lock().unwrap() {
         "fake-sid:70:70:xhr-polling".into()
     } else {

@@ -28,6 +28,10 @@ fn user_activity() -> Value {
     json!({"state": "active", "cv": LIB_VERSION})
 }
 
+fn user_activity_event(id: u64) -> Packet {
+    Packet::event(Some(id), "user.activity", &[user_activity()])
+}
+
 enum Failure {
     /// Worth retrying after a backoff.
     Retry(String),
@@ -686,7 +690,8 @@ async fn session<A: Authenticator>(
             _ = tokio::time::sleep_until(resend_at), if connected => {
                 activity_at = None;
                 next_id += 1;
-                link.send(Packet::event(Some(next_id), "user.activity", &[user_activity()]).encode()).await
+                let packet = user_activity_event(next_id);
+                link.send(packet.encode()).await
                     .map_err(|e| Failure::Retry(tf!("realtime.trouter.trouter_send", error = e)))?;
             }
             _ = tokio::time::sleep_until(renew_at), if connected => {
@@ -760,7 +765,7 @@ async fn session<A: Authenticator>(
                                     // Like the web client: only once Trouter confirms; over polling the query carries it.
                                     if link.is_websocket() {
                                         next_id += 1;
-                                        replies.push(Packet::event(Some(next_id), "user.activity", &[user_activity()]));
+                                        replies.push(user_activity_event(next_id));
                                         activity_at = Some(tokio::time::Instant::now() + USER_ACTIVITY_RESEND);
                                     }
                                 }

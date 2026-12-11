@@ -62,6 +62,17 @@ fn fast() -> Timing {
     }
 }
 
+fn assert_active(handshake: &str) {
+    let activity = url::form_urlencoded::parse(handshake.as_bytes())
+        .find(|(key, _)| key == "userActivity")
+        .and_then(|(_, value)| serde_json::from_str::<Value>(&value).ok());
+    assert_eq!(
+        activity.as_ref().and_then(|a| a.get("state")),
+        Some(&json!("active")),
+        "{handshake} lacks the user activity"
+    );
+}
+
 impl Harness {
     async fn next(&mut self, wanted: impl Fn(&RealtimeEvent) -> bool) -> RealtimeEvent {
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -131,12 +142,9 @@ async fn connects_registers_and_answers_pushed_requests() {
         h.fake.surl()
     );
     assert_eq!(registration["transports"]["TROUTER"][0]["ttl"], 3600);
-    assert!(
-        seen.handshakes[0].contains("userActivity=") && seen.handshakes[0].contains("%22state%22%3A%22active%22"),
-        "{} lacks the user activity",
-        seen.handshakes[0]
-    );
-    h.frame(|f| f.contains("user.activity") && f.contains("\"active\"")).await;
+    assert_active(&seen.handshakes[0]);
+    h.frame(|f| f.contains("user.activity") && f.contains("\"active\""))
+        .await;
 
     let id = h.fake.push(
         "POST",
@@ -282,6 +290,7 @@ async fn falls_back_to_xhr_polling_when_websocket_is_not_offered() {
         seen.frames.iter().all(|f| !f.contains("user.activity")),
         "no events over polling"
     );
+    assert_active(&seen.handshakes[0]);
 
     // Heartbeats are answered over POST, and pushed requests still arrive and get answered.
     h.fake.send("2::");
