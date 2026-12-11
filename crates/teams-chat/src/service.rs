@@ -9,6 +9,17 @@ use teams_auth::{Authenticator, Service};
 use url::Url;
 
 impl<A: Authenticator> ChatClient<A> {
+    /// A service's raw answer, for `teams-probe` to study its shape.
+    pub async fn inspect(
+        &self,
+        service: Service,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, Error> {
+        self.service_json(service, "inspect", method, path, body, HeaderMap::new())
+            .await
+    }
     /// A service's JSON answer; a paging cursor sent as `x-ms-continuation` lands in `continuationToken`.
     pub(crate) async fn service_json<T: DeserializeOwned>(
         &self,

@@ -2,7 +2,8 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use http::HeaderMap;
+use http::{HeaderMap, Method};
+use serde_json::{Value, json};
 use teams_auth::{
     AuthError, Authenticator, LoginAttempt, RefreshTokenStore, Service, TeamsAuthenticator,
 };
@@ -15,6 +16,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 const USAGE: &str = "Usage : teams-probe <commande>
 
   login       connexion Microsoft (coller l’URL de retour)
+  adopt       reprend la session de l'app Oxide (le retour vers teams.microsoft.com/v2 est désormais redirigé)
   logout      efface la session du probe
   discovery   URL des services d’appel (regionGtms ou repli)
   tokens      obtention des jetons par service (sans les afficher)
@@ -23,6 +25,7 @@ const USAGE: &str = "Usage : teams-probe <commande>
   join <lien> [minutes]
               rejoint une réunion sans média (roster seul), puis la quitte
   incoming    attend un appel entrant et le refuse (vérifie attach + reject)
+  shapes      forme des réponses (nommage d'équipe, étiquettes, dossiers, apps SSO, TRAP), sans contenu
   trouter [minutes]
               canal d’appels (Trouter + registrar) ; appelez ce compte pour voir
               arriver la notification (10 min par défaut, Ctrl-C pour arrêter)";
@@ -32,6 +35,7 @@ async fn main() -> ExitCode {
     let command = std::env::args().nth(1).unwrap_or_default();
     let result = match command.as_str() {
         "login" => login().await,
+        "adopt" => adopt(),
         "logout" => Keychain.clear().map_err(|e| e.to_string()),
         "discovery" => with_session(discovery).await,
         "tokens" => with_session(tokens).await,
@@ -40,6 +44,7 @@ async fn main() -> ExitCode {
         "trouter" => with_session(trouter).await,
         "join" => with_session(join).await,
         "incoming" => with_session(incoming).await,
+        "shapes" => with_session(shapes).await,
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -252,6 +257,19 @@ fn redact(error: &AuthError) -> String {
 }
 
 struct Keychain;
+#[cfg(target_os = "macos")]
+fn adopt() -> Result<(), String> {
+    let token = keyring::Entry::new("oxide.microsoft", "current-account")
+        .and_then(|entry| entry.get_password())
+        .map_err(|_| "Aucune session Oxide : connectez-vous d'abord dans l'app.".to_string())?;
+    Keychain.save(&token).map_err(|e| e.to_string())?;
+    println!("Session de l'app reprise.");
+    Ok(())
+}
+#[cfg(not(target_os = "macos"))]
+fn adopt() -> Result<(), String> {
+    Err("Disponible sur macOS seulement.".into())
+}
 #[cfg(target_os = "macos")]
 impl Keychain {
     fn entry() -> Result<keyring::Entry, AuthError> {
@@ -611,4 +629,98 @@ async fn incoming(auth: Arc<TeamsAuthenticator>) -> Result<(), String> {
     println!("fin : {}", describe(&session));
     let _ = stop.send(true);
     Ok(())
+}
+
+/// Read-only calls whose answers are unknown, printed as keys and a few telling values only.
+async fn shapes(auth: Arc<TeamsAuthenticator>) -> Result<(), String> {
+    let oid = auth.user_id().rsplit(':').next().unwrap_or_default().to_owned();
+    let chat = ChatClient::new(auth.clone());
+    let csa = "api/v1/teams/users/me";
+    let calls: [(&str, Service, Method, String, Option<Value>); 7] = [
+        ("groupsSettings", Service::MiddleTier, Method::POST, "beta/users/groupsSettings".into(), Some(json!([oid]))),
+        ("validateNaming", Service::MiddleTier, Method::POST, "beta/teams/validateNaming".into(), Some(json!({"displayName": ""}))),
+        ("sensitivityLabels", Service::MiddleTier, Method::GET, "beta/users/sensitivityLabels?includeUnscopedLabels=true".into(), None),
+        ("sensitivityPolicySettings", Service::MiddleTier, Method::GET, "beta/users/sensitivityPolicySettings".into(), None),
+        ("conversationFolders", Service::Csa, Method::GET, format!("{csa}/conversationFolders?supportsAdditionalSystemGeneratedFolders=true&supportsSliceItems=true"), None),
+        ("pinnedChannels", Service::Csa, Method::GET, format!("{csa}/pinnedChannels"), None),
+        ("definitionsv2", Service::MiddleTier, Method::GET, "beta/users/apps/definitionsv2".into(), None),
+    ];
+    for (name, service, method, path, body) in calls {
+        match chat.inspect(service, method, &path, body).await {
+            Ok(value) => {
+                println!("{name} : {}", outline(&value, 0));
+                for line in telling(name, &value) {
+                    println!("  {line}");
+                }
+            }
+            Err(e) => println!("{name} : échec {e}"),
+        }
+    }
+    match teams_calling::trap::TrapClient::new(auth).credentials().await {
+        Ok(c) => println!("trap : expires={} realm={:?}", c.expires, c.realm),
+        Err(e) => println!("trap : échec {e}"),
+    }
+    Ok(())
+}
+
+/// Keys and types down to three levels, arrays shown by their first item and length.
+fn outline(value: &Value, depth: usize) -> String {
+    match value {
+        Value::Object(map) if depth < 3 => {
+            let fields: Vec<String> = map.iter().map(|(k, v)| format!("{k}: {}", outline(v, depth + 1))).collect();
+            format!("{{{}}}", fields.join(", "))
+        }
+        Value::Array(items) if depth < 3 => match items.first() {
+            Some(first) => format!("[{} ×{}]", outline(first, depth + 1), items.len()),
+            None => "[]".into(),
+        },
+        Value::Object(_) => "{…}".into(),
+        Value::Array(items) => format!("[…×{}]", items.len()),
+        Value::String(_) => "str".into(),
+        Value::Number(_) => "num".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Null => "null".into(),
+    }
+}
+
+/// Values worth reading for the port: codes, kinds and orders, never names or messages.
+fn telling(name: &str, value: &Value) -> Vec<String> {
+    let text = |v: &Value, key: &str| v.get(key).map(|x| x.to_string()).unwrap_or_else(|| "-".into());
+    match name {
+        "validateNaming" => vec![format!(
+            "resultCode={} code={} prefix? {} suffix? {}",
+            text(value, "resultCode"),
+            text(&value["value"], "code"),
+            value["value"]["displayNamePrefix"].as_str().is_some_and(|s| !s.is_empty()),
+            value["value"]["displayNameSuffix"].as_str().is_some_and(|s| !s.is_empty()),
+        )],
+        "conversationFolders" => value["conversationFolders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                let items = f["conversationFolderItems"].as_array().map(Vec::as_slice).unwrap_or_default();
+                let kinds: std::collections::BTreeSet<String> = items
+                    .iter()
+                    .map(|i| format!("{}/{}", text(i, "threadType"), text(i, "itemType")))
+                    .collect();
+                format!(
+                    "folderType={} sortType={} items={} kinds={kinds:?}",
+                    text(f, "folderType"),
+                    text(f, "sortType"),
+                    items.len()
+                )
+            })
+            .collect(),
+        "definitionsv2" => {
+            let apps = value["value"]["appDefinitions"].as_array().or(value["appDefinitions"].as_array());
+            let sso = apps
+                .into_iter()
+                .flatten()
+                .filter(|a| a.get("webApplicationInfo").is_some_and(|w| !w.is_null()))
+                .count();
+            vec![format!("apps avec webApplicationInfo : {sso}")]
+        }
+        _ => vec![],
+    }
 }

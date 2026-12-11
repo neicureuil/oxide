@@ -55,7 +55,7 @@ impl TrapCredentials {
         })
     }
 
-    /// When the web client fetches new credentials: about 19 minutes for the usual 8 hours.
+    /// When the web client fetches new credentials: after 4 % of their life, under 7 hours for the 7 days TRAP grants.
     pub fn refresh_after(&self) -> std::time::Duration {
         let early = self.expires.saturating_sub(EARLY_REFRESH_MINUTES * 60);
         std::time::Duration::from_secs(early.max(self.expires * EARLY_REFRESH_PERCENTAGE / 100))
