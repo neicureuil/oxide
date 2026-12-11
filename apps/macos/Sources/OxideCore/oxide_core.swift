@@ -6846,6 +6846,113 @@ public func FfiConverterTypeNewChatView_lower(_ value: NewChatView) -> RustBuffe
 
 
 /**
+ * The tenant's policy in the "Create a team" dialog: all empty without one.
+ */
+public struct NewTeamView: Equatable, Hashable {
+    /**
+     * The policy is still being read: Create waits for it.
+     */
+    public var loading: Bool
+    /**
+     * The name as the team will show it, when the policy adds a prefix or suffix.
+     */
+    public var preview: String?
+    public var nameError: String?
+    /**
+     * Sensitivity labels, or the classifications when `classification`.
+     */
+    public var labels: [TeamLabelChoice]
+    public var classification: Bool
+    public var label: String
+    public var subLabels: [TeamLabelChoice]
+    public var subLabel: String
+    public var allowPrivate: Bool
+    public var allowPublic: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The policy is still being read: Create waits for it.
+         */loading: Bool, 
+        /**
+         * The name as the team will show it, when the policy adds a prefix or suffix.
+         */preview: String?, nameError: String?, 
+        /**
+         * Sensitivity labels, or the classifications when `classification`.
+         */labels: [TeamLabelChoice], classification: Bool, label: String, subLabels: [TeamLabelChoice], subLabel: String, allowPrivate: Bool, allowPublic: Bool) {
+        self.loading = loading
+        self.preview = preview
+        self.nameError = nameError
+        self.labels = labels
+        self.classification = classification
+        self.label = label
+        self.subLabels = subLabels
+        self.subLabel = subLabel
+        self.allowPrivate = allowPrivate
+        self.allowPublic = allowPublic
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NewTeamView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNewTeamView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NewTeamView {
+        return
+            try NewTeamView(
+                loading: FfiConverterBool.read(from: &buf), 
+                preview: FfiConverterOptionString.read(from: &buf), 
+                nameError: FfiConverterOptionString.read(from: &buf), 
+                labels: FfiConverterSequenceTypeTeamLabelChoice.read(from: &buf), 
+                classification: FfiConverterBool.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                subLabels: FfiConverterSequenceTypeTeamLabelChoice.read(from: &buf), 
+                subLabel: FfiConverterString.read(from: &buf), 
+                allowPrivate: FfiConverterBool.read(from: &buf), 
+                allowPublic: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NewTeamView, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterOptionString.write(value.preview, into: &buf)
+        FfiConverterOptionString.write(value.nameError, into: &buf)
+        FfiConverterSequenceTypeTeamLabelChoice.write(value.labels, into: &buf)
+        FfiConverterBool.write(value.classification, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterSequenceTypeTeamLabelChoice.write(value.subLabels, into: &buf)
+        FfiConverterString.write(value.subLabel, into: &buf)
+        FfiConverterBool.write(value.allowPrivate, into: &buf)
+        FfiConverterBool.write(value.allowPublic, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNewTeamView_lift(_ buf: RustBuffer) throws -> NewTeamView {
+    return try FfiConverterTypeNewTeamView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNewTeamView_lower(_ value: NewTeamView) -> RustBuffer {
+    return FfiConverterTypeNewTeamView.lower(value)
+}
+
+
+/**
  * The settings sheet of one chat or channel.
  */
 public struct NotificationEditorView: Equatable, Hashable {
@@ -8962,6 +9069,67 @@ public func FfiConverterTypeTarget_lower(_ value: Target) -> RustBuffer {
 }
 
 
+/**
+ * A sensitivity label, sublabel or classification of a new team; an empty id is "None".
+ */
+public struct TeamLabelChoice: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var detail: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, detail: String) {
+        self.id = id
+        self.name = name
+        self.detail = detail
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TeamLabelChoice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTeamLabelChoice: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TeamLabelChoice {
+        return
+            try TeamLabelChoice(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                detail: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TeamLabelChoice, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.detail, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamLabelChoice_lift(_ buf: RustBuffer) throws -> TeamLabelChoice {
+    return try FfiConverterTypeTeamLabelChoice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamLabelChoice_lower(_ value: TeamLabelChoice) -> RustBuffer {
+    return FfiConverterTypeTeamLabelChoice.lower(value)
+}
+
+
 public struct TeamListControls: Equatable, Hashable {
     public var sort: TeamSort
     public var shownCount: UInt32
@@ -9148,6 +9316,7 @@ public func FfiConverterTypeTeamRow_lower(_ value: TeamRow) -> RustBuffer {
 
 public struct TeamsAdminView: Equatable, Hashable {
     public var gallery: GalleryView?
+    public var newTeam: NewTeamView?
     public var joinCode: JoinCodeView?
     /**
      * A team or channel is being created.
@@ -9161,7 +9330,7 @@ public struct TeamsAdminView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(gallery: GalleryView?, joinCode: JoinCodeView?, 
+    public init(gallery: GalleryView?, newTeam: NewTeamView?, joinCode: JoinCodeView?, 
         /**
          * A team or channel is being created.
          */creating: Bool, 
@@ -9169,6 +9338,7 @@ public struct TeamsAdminView: Equatable, Hashable {
          * The last creation went through: the dialog can close.
          */created: UInt32, error: String?) {
         self.gallery = gallery
+        self.newTeam = newTeam
         self.joinCode = joinCode
         self.creating = creating
         self.created = created
@@ -9192,6 +9362,7 @@ public struct FfiConverterTypeTeamsAdminView: FfiConverterRustBuffer {
         return
             try TeamsAdminView(
                 gallery: FfiConverterOptionTypeGalleryView.read(from: &buf), 
+                newTeam: FfiConverterOptionTypeNewTeamView.read(from: &buf), 
                 joinCode: FfiConverterOptionTypeJoinCodeView.read(from: &buf), 
                 creating: FfiConverterBool.read(from: &buf), 
                 created: FfiConverterUInt32.read(from: &buf), 
@@ -9201,6 +9372,7 @@ public struct FfiConverterTypeTeamsAdminView: FfiConverterRustBuffer {
 
     public static func write(_ value: TeamsAdminView, into buf: inout [UInt8]) {
         FfiConverterOptionTypeGalleryView.write(value.gallery, into: &buf)
+        FfiConverterOptionTypeNewTeamView.write(value.newTeam, into: &buf)
         FfiConverterOptionTypeJoinCodeView.write(value.joinCode, into: &buf)
         FfiConverterBool.write(value.creating, into: &buf)
         FfiConverterUInt32.write(value.created, into: &buf)
@@ -17359,6 +17531,19 @@ public enum TeamsAdminAction: Equatable, Hashable {
     )
     case joinWithCode(code: String
     )
+    /**
+     * The "Create a team" dialog opens: reads the tenant's naming policy and labels.
+     */
+    case openNewTeam
+    case newTeamName(name: String
+    )
+    /**
+     * A sensitivity label, or a classification.
+     */
+    case newTeamLabel(id: String
+    )
+    case newTeamSubLabel(id: String
+    )
     case createTeam(name: String, description: String, visibility: NewTeamVisibility
     )
     case createChannel(teamId: String, name: String, description: String, `private`: Bool, showForEveryone: Bool
@@ -17406,23 +17591,34 @@ public struct FfiConverterTypeTeamsAdminAction: FfiConverterRustBuffer {
         case 6: return .joinWithCode(code: try FfiConverterString.read(from: &buf)
         )
         
-        case 7: return .createTeam(name: try FfiConverterString.read(from: &buf), description: try FfiConverterString.read(from: &buf), visibility: try FfiConverterTypeNewTeamVisibility.read(from: &buf)
+        case 7: return .openNewTeam
+        
+        case 8: return .newTeamName(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 8: return .createChannel(teamId: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf), description: try FfiConverterString.read(from: &buf), private: try FfiConverterBool.read(from: &buf), showForEveryone: try FfiConverterBool.read(from: &buf)
+        case 9: return .newTeamLabel(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 9: return .leaveTeam(teamId: try FfiConverterString.read(from: &buf)
+        case 10: return .newTeamSubLabel(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 10: return .showJoinCode(teamId: try FfiConverterString.read(from: &buf)
+        case 11: return .createTeam(name: try FfiConverterString.read(from: &buf), description: try FfiConverterString.read(from: &buf), visibility: try FfiConverterTypeNewTeamVisibility.read(from: &buf)
         )
         
-        case 11: return .resetJoinCode
+        case 12: return .createChannel(teamId: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf), description: try FfiConverterString.read(from: &buf), private: try FfiConverterBool.read(from: &buf), showForEveryone: try FfiConverterBool.read(from: &buf)
+        )
         
-        case 12: return .closeJoinCode
+        case 13: return .leaveTeam(teamId: try FfiConverterString.read(from: &buf)
+        )
         
-        case 13: return .dismissError
+        case 14: return .showJoinCode(teamId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 15: return .resetJoinCode
+        
+        case 16: return .closeJoinCode
+        
+        case 17: return .dismissError
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -17459,15 +17655,34 @@ public struct FfiConverterTypeTeamsAdminAction: FfiConverterRustBuffer {
             FfiConverterString.write(code, into: &buf)
             
         
-        case let .createTeam(name,description,visibility):
+        case .openNewTeam:
             writeInt(&buf, Int32(7))
+        
+        
+        case let .newTeamName(name):
+            writeInt(&buf, Int32(8))
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case let .newTeamLabel(id):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .newTeamSubLabel(id):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .createTeam(name,description,visibility):
+            writeInt(&buf, Int32(11))
             FfiConverterString.write(name, into: &buf)
             FfiConverterString.write(description, into: &buf)
             FfiConverterTypeNewTeamVisibility.write(visibility, into: &buf)
             
         
         case let .createChannel(teamId,name,description,`private`,showForEveryone):
-            writeInt(&buf, Int32(8))
+            writeInt(&buf, Int32(12))
             FfiConverterString.write(teamId, into: &buf)
             FfiConverterString.write(name, into: &buf)
             FfiConverterString.write(description, into: &buf)
@@ -17476,25 +17691,25 @@ public struct FfiConverterTypeTeamsAdminAction: FfiConverterRustBuffer {
             
         
         case let .leaveTeam(teamId):
-            writeInt(&buf, Int32(9))
+            writeInt(&buf, Int32(13))
             FfiConverterString.write(teamId, into: &buf)
             
         
         case let .showJoinCode(teamId):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(14))
             FfiConverterString.write(teamId, into: &buf)
             
         
         case .resetJoinCode:
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(15))
         
         
         case .closeJoinCode:
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(16))
         
         
         case .dismissError:
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(17))
         
         }
     }
@@ -18475,6 +18690,30 @@ fileprivate struct FfiConverterOptionTypeNewChatView: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeNewChatView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeNewTeamView: FfiConverterRustBuffer {
+    typealias SwiftType = NewTeamView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeNewTeamView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeNewTeamView.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -20154,6 +20393,31 @@ fileprivate struct FfiConverterSequenceTypeTableRowView: FfiConverterRustBuffer 
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeTableRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTeamLabelChoice: FfiConverterRustBuffer {
+    typealias SwiftType = [TeamLabelChoice]
+
+    public static func write(_ value: [TeamLabelChoice], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTeamLabelChoice.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TeamLabelChoice] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TeamLabelChoice]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTeamLabelChoice.read(from: &buf))
         }
         return seq
     }

@@ -1720,6 +1720,14 @@
     "fr": "Un canal de cette équipe porte déjà ce nom.",
     "en": "A channel of this team already has this name."
   },
+  "core.teams_admin.blocked_word": {
+    "fr": "Le nom ne peut pas contenir {word}.",
+    "en": "The name can't contain {word}."
+  },
+  "core.teams_admin.blocked_words": {
+    "fr": "Le nom contient un mot qui ne peut pas être utilisé.",
+    "en": "The name contains a word that can't be used."
+  },
   "core.teams_admin.code_failed": {
     "fr": "Ce code ne permet pas de rejoindre une équipe : {error}",
     "en": "This code didn't let you join a team: {error}"
@@ -1764,6 +1772,10 @@
     "fr": "Impossible de quitter l’équipe : {error}",
     "en": "Couldn't leave the team: {error}"
   },
+  "core.teams_admin.missing_prefix_suffix": {
+    "fr": "Le préfixe ou le suffixe de l’équipe n’est pas correct, veuillez réessayer.",
+    "en": "The team prefix or suffix is incorrect, please try again."
+  },
   "core.teams_admin.left": {
     "fr": "Vous avez quitté l’équipe.",
     "en": "You left the team."
@@ -1776,13 +1788,33 @@
     "fr": "Le nom ne peut pas dépasser {max} caractères.",
     "en": "The name can't be longer than {max} characters."
   },
+  "core.teams_admin.name_validation_failed": {
+    "fr": "Un problème est survenu. Retapez le nom et réessayez.",
+    "en": "We ran into a problem. Please retype the name and try again."
+  },
   "core.teams_admin.no_group": {
     "fr": "Teams n’a pas indiqué le groupe de cette équipe. Actualisez puis réessayez.",
     "en": "Teams didn't give this team's group. Refresh and try again."
   },
+  "core.teams_admin.no_label": {
+    "fr": "Aucun",
+    "en": "None"
+  },
   "core.teams_admin.no_url_in_name": {
-    "fr": "Le nom ne peut pas être une adresse web.",
-    "en": "The name can't be a web address."
+    "fr": "Les liens ne sont pas autorisés dans le nom de l’équipe",
+    "en": "Links are not allowed in the team name"
+  },
+  "core.teams_admin.no_url_in_description": {
+    "fr": "Les liens ne sont pas autorisés dans la description de l’équipe",
+    "en": "Links are not allowed in the team description"
+  },
+  "core.teams_admin.private_not_allowed": {
+    "fr": "Le critère de diffusion sélectionné n'autorise pas la création d'équipes privées.",
+    "en": "Selected sensitivity does not allow creation of private teams."
+  },
+  "core.teams_admin.public_not_allowed": {
+    "fr": "Le critère de diffusion sélectionné n'autorise pas la création d'équipes publiques.",
+    "en": "Selected sensitivity does not allow creation of public teams."
   },
   "core.teams_admin.team_created": {
     "fr": "Équipe créée.",
@@ -5832,6 +5864,10 @@
     "fr": "Type de canal",
     "en": "Channel type"
   },
+  "ui.teams_admin.classification": {
+    "fr": "Classification",
+    "en": "Classification"
+  },
   "ui.teams_admin.code_explanation": {
     "fr": "Partagez ce code : il permet de rejoindre l’équipe directement.",
     "en": "Share this code: people can use it to join the team directly."
@@ -5904,6 +5940,10 @@
     "fr": "Plus d’équipes",
     "en": "More teams"
   },
+  "ui.teams_admin.naming_policy": {
+    "fr": "Votre organisation a défini des stratégies de noms. Le nom de votre équipe aura l'apparence suivante.",
+    "en": "Your org has some naming policies. Here's how your team name will look."
+  },
   "ui.teams_admin.new_channel_in": {
     "fr": "Nouveau canal dans « {team} »",
     "en": "New channel in “{team}”"
@@ -5944,6 +5984,10 @@
     "fr": "Seuls les propriétaires peuvent ajouter des membres.",
     "en": "Only owners can add members."
   },
+  "ui.teams_admin.private_only": {
+    "fr": "Teams présentant ce niveau de confidentialité doivent être privées.",
+    "en": "Teams with this sensitivity must be private."
+  },
   "ui.teams_admin.public": {
     "fr": "Publique",
     "en": "Public"
@@ -5951,6 +5995,10 @@
   "ui.teams_admin.public_explanation": {
     "fr": "Tout le monde dans l’organisation peut la rejoindre.",
     "en": "Anyone in your org can join."
+  },
+  "ui.teams_admin.public_only": {
+    "fr": "Les équipes présentant ce niveau de confidentialité doivent être publiques.",
+    "en": "Teams with this sensitivity must be public."
   },
   "ui.teams_admin.request_sent": {
     "fr": "Demande envoyée",
@@ -5968,6 +6016,10 @@
     "fr": "Rechercher des équipes",
     "en": "Search teams"
   },
+  "ui.teams_admin.sensitivity_label": {
+    "fr": "Étiquette de confidentialité",
+    "en": "Sensitivity label"
+  },
   "ui.teams_admin.show_for_everyone": {
     "fr": "Afficher ce canal dans la liste de tous les membres",
     "en": "Show this channel in everyone's list"
@@ -5975,6 +6027,10 @@
   "ui.teams_admin.standard_channel": {
     "fr": "Standard : accessible à tous les membres de l’équipe",
     "en": "Standard: everyone on the team has access"
+  },
+  "ui.teams_admin.sub_label": {
+    "fr": "Sous-étiquette de confidentialité",
+    "en": "Sensitivity sublabel"
   },
   "ui.teams_admin.team_code": {
     "fr": "Code de l’équipe",

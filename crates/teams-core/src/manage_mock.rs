@@ -1,6 +1,7 @@
-//! Demo fakes for status and automatic replies, GIFs, team creation and gallery, bot card actions and a message extension; data is fictitious.
+//! Demo fakes for status and automatic replies, GIFs, team creation (with or without a tenant policy) and gallery, bot card actions and a message extension; data is fictitious.
 use axum::extract::Path;
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde_json::{Value, json};
@@ -100,7 +101,74 @@ fn gallery() -> Value {
          "accessType": "Private", "relevantMembers": []}
     ], "skipToken": null})
 }
+/// The tenant's team policy, turned on by tests only: the demo account has none, as the user's tenant.
+#[derive(Default)]
+pub(crate) struct TeamPolicyDemo {
+    pub on: bool,
+    /// The body of the last `beta/teams/create`.
+    pub created: Option<Value>,
+}
+pub(crate) fn team_policy() -> &'static Mutex<TeamPolicyDemo> {
+    static POLICY: OnceLock<Mutex<TeamPolicyDemo>> = OnceLock::new();
+    POLICY.get_or_init(Mutex::default)
+}
+fn policy_on() -> bool {
+    team_policy().lock().unwrap().on
+}
+async fn groups_settings() -> Json<Value> {
+    if !policy_on() {
+        // As a real account without a policy answers.
+        return Json(
+            json!([{"classifications": [], "favDefaultChannelsLimit": 5, "guestAccess": {"allowToAddGuests": true},
+            "isUserAllowedToCreateTeam": true, "usageGuidelineUrl": "", "userId": crate::mock::ME, "verifiedDomains": []}]),
+        );
+    }
+    Json(
+        json!([{"isUserAllowedToCreateTeam": true, "isNamePrefixSuffixRequired": true, "isNameValidationRequired": true,
+        "hasTenantEnabledSensitivityLabels": true, "usageGuidelineUrl": "",
+        "classificationSettings": [{"name": "Interne", "description": "Usage interne", "isDefault": true}]}]),
+    )
+}
+/// The demo policy blocks the word "Paie" and adds a "GRP-" prefix and a "-FR" suffix.
+async fn validate_naming(Json(body): Json<Value>) -> Json<Value> {
+    let name = body["displayName"].as_str().unwrap_or_default();
+    if name.is_empty() {
+        return Json(
+            json!({"value": {"mailNickname": "", "displayNamePrefix": "GRP-", "displayNameSuffix": "-FR",
+            "mailNicknamePrefix": "grp-", "mailNicknameSuffix": "-fr"}}),
+        );
+    }
+    if name.to_lowercase().contains("paie") {
+        return Json(
+            json!({"value": {"code": "ContainsBlockedWord", "blockedWord": "Paie", "target": "displayName"}}),
+        );
+    }
+    let nickname: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+    Json(json!({"value": {"mailNickname": format!("grp-{}-fr", nickname.to_lowercase())}}))
+}
+async fn sensitivity_labels() -> Json<Value> {
+    if !policy_on() {
+        return Json(json!([]));
+    }
+    Json(json!([
+        {"id": "l-conf", "displayName": "Confidentiel", "toolTip": "Données sensibles", "priority": 2,
+         "labelActions": [{"name": "ProtectGroup", "privacy": "private"}],
+         "subLabels": [{"id": "l-conf-all", "displayName": "Tous", "priority": 4, "labelActions": []},
+                       {"id": "l-conf-rh", "displayName": "RH", "priority": 3,
+                        "labelActions": [{"name": "ProtectGroup", "privacy": "private"}]}]},
+        {"id": "l-gen", "displayName": "Général", "toolTip": "Données courantes", "priority": 1, "labelActions": []}
+    ]))
+}
+/// A real account without a policy answers with an empty body.
+async fn sensitivity_policy() -> Response {
+    if policy_on() {
+        Json(json!({"id": "policy", "isMandatory": true})).into_response()
+    } else {
+        StatusCode::OK.into_response()
+    }
+}
 async fn create_team(Json(body): Json<Value>) -> Json<Value> {
+    team_policy().lock().unwrap().created = Some(body.clone());
     let name = body["displayName"].as_str().unwrap_or("Équipe");
     Json(
         json!({"value": {"skypeThreadId": format!("19:demo-{}@thread.tacv2", name.len()),
@@ -221,6 +289,13 @@ pub(crate) fn router() -> Router {
         .route("/beta/teams/find", get(|| async { Json(gallery()) }))
         .route("/beta/teams/joinRequest/{group}", post(ok))
         .route("/beta/teams/create", post(create_team))
+        .route("/beta/teams/validateNaming", post(validate_naming))
+        .route("/beta/users/groupsSettings", post(groups_settings))
+        .route("/beta/users/sensitivityLabels", get(sensitivity_labels))
+        .route(
+            "/beta/users/sensitivityPolicySettings",
+            get(sensitivity_policy),
+        )
         .route("/beta/teams/joinByCode", post(join_by_code))
         .route("/beta/teams/{team}/channels", post(create_channel))
         .route("/beta/teams/{team}/joinCode", get(join_code).put(join_code))
@@ -242,7 +317,9 @@ mod tests {
     use crate::app::gifs::{GifsAction, GifsMsg};
     use crate::app::me::{MeAction, MeMsg, MyStatus, OutOfOffice, StatusDuration};
     use crate::app::search::{SearchAction, SearchFiltersView, SearchMsg};
-    use crate::app::teams_admin::{NewTeamVisibility, TeamsAdminAction, TeamsAdminMsg};
+    use crate::app::teams_admin::{
+        NewTeamView, NewTeamVisibility, TeamsAdminAction, TeamsAdminMsg,
+    };
     use crate::app::view::PresenceStatus;
     use crate::app::{App, Msg};
     use crate::task::{Job, Task};
@@ -263,9 +340,36 @@ mod tests {
         let task = app.update(msg);
         run(app, task).await;
     }
+    fn admin(action: TeamsAdminAction) -> Msg {
+        Msg::TeamsAdmin(TeamsAdminMsg::Action(action))
+    }
+    fn create(name: &str, visibility: NewTeamVisibility) -> Msg {
+        admin(TeamsAdminAction::CreateTeam {
+            name: name.into(),
+            description: String::new(),
+            visibility,
+        })
+    }
+    /// Tests that create teams share the demo's team policy: one at a time.
+    async fn team_policy_turn(on: bool) -> tokio::sync::MutexGuard<'static, ()> {
+        static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let turn = TURN.lock().await;
+        *super::team_policy().lock().unwrap() = super::TeamPolicyDemo {
+            on,
+            created: None,
+        };
+        turn
+    }
+    fn new_team(app: &App) -> NewTeamView {
+        app.teams_admin_view().new_team.expect("dialog")
+    }
+    fn created_body() -> serde_json::Value {
+        super::team_policy().lock().unwrap().created.clone().expect("created")
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn the_demo_serves_every_management_feature() {
+        let _turn = team_policy_turn(false).await;
         let (mut app, task) = App::boot(true);
         run(&mut app, task).await;
 
@@ -337,17 +441,23 @@ mod tests {
         .await;
         let gallery = app.teams_admin_view().gallery.unwrap();
         assert_eq!(gallery.teams.len(), 3);
-        send(
-            &mut app,
-            Msg::TeamsAdmin(TeamsAdminMsg::Action(TeamsAdminAction::CreateTeam {
-                name: "Lancement".into(),
-                description: String::new(),
-                visibility: NewTeamVisibility::Private,
-            })),
-        )
-        .await;
-        let admin = app.teams_admin_view();
-        assert_eq!((admin.created, admin.error), (1, None));
+        // Without a tenant policy the dialog has nothing more to show.
+        send(&mut app, admin(TeamsAdminAction::OpenNewTeam)).await;
+        let new_team = app.teams_admin_view().new_team;
+        let plain = NewTeamView {
+            allow_private: true,
+            allow_public: true,
+            ..NewTeamView::default()
+        };
+        assert_eq!(new_team, Some(plain));
+        send(&mut app, create("Lancement", NewTeamVisibility::Private)).await;
+        let view = app.teams_admin_view();
+        assert_eq!((view.created, view.error), (1, None));
+        let body = created_body();
+        assert_eq!(body["displayNamePrefix"], "");
+        assert_eq!(body["sensitivityLabelId"], serde_json::Value::Null);
+        assert_eq!(body["validationRequired"], false);
+        assert!(body.get("alias").is_none() && body.get("classification").is_none());
 
         send(
             &mut app,
@@ -372,6 +482,63 @@ mod tests {
         .await;
         assert_eq!(app.chat_admin_error(), None);
         assert!(app.is_favorite_id(&chat));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tenant_policy_names_labels_and_checks_the_new_team() {
+        let _turn = team_policy_turn(true).await;
+        let (mut app, task) = App::boot(true);
+        run(&mut app, task).await;
+        send(&mut app, admin(TeamsAdminAction::OpenNewTeam)).await;
+        send(
+            &mut app,
+            admin(TeamsAdminAction::NewTeamName {
+                name: "Paie 2027".into(),
+            }),
+        )
+        .await;
+        let view = new_team(&app);
+        assert!(!view.loading);
+        assert_eq!(view.preview.as_deref(), Some("GRP-Paie 2027-FR"));
+        let labels: Vec<_> = view.labels.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(labels, ["l-gen", "l-conf"], "by priority, and no None: the label is mandatory");
+        assert!(!view.classification, "labels win over classifications");
+        assert_eq!(view.label, "l-gen", "the first one when none is the default");
+
+        send(&mut app, create("Paie 2027", NewTeamVisibility::Private)).await;
+        let view = app.teams_admin_view();
+        assert_eq!(view.created, 0);
+        assert_eq!(
+            view.error,
+            Some(teams_i18n::tf!("core.teams_admin.blocked_word", word = "Paie"))
+        );
+
+        send(
+            &mut app,
+            admin(TeamsAdminAction::NewTeamLabel {
+                id: "l-conf".into(),
+            }),
+        )
+        .await;
+        let view = new_team(&app);
+        let subs: Vec<_> = view.sub_labels.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(subs, ["l-conf-rh", "l-conf-all"]);
+        assert_eq!(view.sub_label, "l-conf-rh");
+        assert!(view.allow_private && !view.allow_public);
+        send(&mut app, create("Ventes", NewTeamVisibility::Public)).await;
+        assert_eq!(app.teams_admin_view().created, 0, "the label wants a private team");
+
+        send(&mut app, create("Ventes", NewTeamVisibility::Private)).await;
+        let view = app.teams_admin_view();
+        assert_eq!((view.created, view.error), (1, None));
+        let body = created_body();
+        assert_eq!(body["displayName"], "Ventes");
+        assert_eq!(body["displayNamePrefix"], "GRP-");
+        assert_eq!(body["displayNameSuffix"], "-FR");
+        assert_eq!(body["alias"], "grp-ventes-fr");
+        assert_eq!(body["sensitivityLabelId"], "l-conf-rh");
+        assert_eq!(body["validationRequired"], true);
+        assert!(body.get("classification").is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]

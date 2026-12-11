@@ -70,6 +70,7 @@ private struct CreateButtons: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     let name: String
+    var waiting = false
     let create: () -> Void
     var body: some View {
         let creating = store.teamsAdmin?.creating == true
@@ -78,7 +79,7 @@ private struct CreateButtons: View {
             Button(L("ui.chat_admin.cancel")) { dismiss() }.buttonStyle(OutlineButtonStyle()).keyboardShortcut(.cancelAction)
             Button(creating ? L("ui.teams_admin.creating") : L("ui.teams_admin.create"), action: create)
                 .buttonStyle(PrimaryButtonStyle())
-                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || creating)
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || creating || waiting)
                 .keyboardShortcut(.defaultAction)
         }
     }
@@ -90,28 +91,76 @@ struct NewTeamSheet: View {
     @State private var description = ""
     @State private var visibility = NewTeamVisibility.private
     var body: some View {
+        let policy = store.teamsAdmin?.newTeam
+        let allowPrivate = policy?.allowPrivate ?? true
+        let allowPublic = policy?.allowPublic ?? true
         VStack(alignment: .leading, spacing: 14) {
             Text(L("ui.teams_admin.create_team")).font(.figtree(17, .semibold))
             TextField(L("ui.teams_admin.team_name"), text: $name).textFieldStyle(.roundedBorder)
+                .onChange(of: name) { _, value in store.send(.teamsAdmin(action: .newTeamName(name: value))) }
+            if let preview = policy?.preview {
+                VStack(alignment: .leading, spacing: 2) {
+                    Muted(L("ui.teams_admin.naming_policy"), size: 12)
+                    Text(preview).font(.figtree(13, .semibold)).textSelection(.enabled)
+                }
+            }
+            if let error = policy?.nameError {
+                Text(error).font(.figtree(12)).foregroundStyle(Theme.errorText)
+            }
             TextField(L("ui.teams_admin.description_optional"), text: $description, axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(3...5)
+            if let policy, !policy.labels.isEmpty { TeamLabelPickers(policy: policy) }
             Picker(L("ui.teams_admin.privacy"), selection: $visibility) {
-                Text(L("ui.teams_admin.private")).tag(NewTeamVisibility.private)
-                Text(L("ui.teams_admin.public")).tag(NewTeamVisibility.public)
-                Text(L("ui.teams_admin.org_wide")).tag(NewTeamVisibility.orgWide)
+                Text(L("ui.teams_admin.private")).tag(NewTeamVisibility.private).disabled(!allowPrivate)
+                Text(L("ui.teams_admin.public")).tag(NewTeamVisibility.public).disabled(!allowPublic)
+                Text(L("ui.teams_admin.org_wide")).tag(NewTeamVisibility.orgWide).disabled(!allowPublic)
             }
             .pickerStyle(.radioGroup)
             Muted(visibility == .private ? L("ui.teams_admin.private_explanation")
                   : visibility == .public ? L("ui.teams_admin.public_explanation")
                   : L("ui.teams_admin.org_wide_explanation"), size: 12)
+            if !allowPrivate { Muted(L("ui.teams_admin.public_only"), size: 12) }
+            if !allowPublic { Muted(L("ui.teams_admin.private_only"), size: 12) }
             AdminError()
-            CreateButtons(name: name) {
+            CreateButtons(name: name, waiting: policy?.loading == true) {
                 store.send(.teamsAdmin(action: .createTeam(name: name, description: description, visibility: visibility)))
             }
         }
         .padding(20)
         .frame(width: 440)
         .modifier(CloseOnCreated())
+        .onAppear { store.send(.teamsAdmin(action: .openNewTeam)) }
+        // A label may forbid the privacy chosen: switch to the other one, as the web client does.
+        .onChange(of: [allowPrivate, allowPublic]) {
+            if !allowPrivate && visibility == .private { visibility = .public }
+            if !allowPublic && visibility != .private { visibility = .private }
+        }
+    }
+}
+
+/// The tenant's sensitivity label and sublabel, or its classification.
+private struct TeamLabelPickers: View {
+    @Environment(Store.self) private var store
+    let policy: NewTeamView
+    var body: some View {
+        let title = policy.classification ? L("ui.teams_admin.classification") : L("ui.teams_admin.sensitivity_label")
+        Picker(title, selection: Binding(
+            get: { policy.label },
+            set: { store.send(.teamsAdmin(action: .newTeamLabel(id: $0))) }
+        )) {
+            ForEach(policy.labels, id: \.id) { Text($0.name).tag($0.id) }
+        }
+        if let detail = policy.labels.first(where: { $0.id == policy.label })?.detail, !detail.isEmpty {
+            Muted(detail, size: 12)
+        }
+        if !policy.subLabels.isEmpty {
+            Picker(L("ui.teams_admin.sub_label"), selection: Binding(
+                get: { policy.subLabel },
+                set: { store.send(.teamsAdmin(action: .newTeamSubLabel(id: $0))) }
+            )) {
+                ForEach(policy.subLabels, id: \.id) { Text($0.name).tag($0.id) }
+            }
+        }
     }
 }
 

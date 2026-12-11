@@ -50,8 +50,8 @@ pub use app::files::{
 pub use app::formatting::{ComposerBlock, ComposerFormat};
 pub use app::chat_admin::{AddPeopleView, ChatAdminAction, ChatAdminView, ShareHistory};
 pub use app::teams_admin::{
-    GalleryJoin, GalleryTeamView, GalleryView, JoinCodeView, NewTeamVisibility, TeamsAdminAction,
-    TeamsAdminView,
+    GalleryJoin, GalleryTeamView, GalleryView, JoinCodeView, NewTeamView, NewTeamVisibility,
+    TeamLabelChoice, TeamsAdminAction, TeamsAdminView,
 };
 pub use app::extensions::{
     ComposerCardView, ExtensionAppView, ExtensionCommandView, ExtensionFormView, ExtensionLinkView,

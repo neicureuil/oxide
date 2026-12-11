@@ -9,19 +9,75 @@ use crate::error::Error;
 use crate::path::enc;
 
 /// Who can find and join a new team.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TeamVisibility {
+    #[default]
     Private,
     Public,
     /// Everyone in the organization is a member.
     OrgWide,
 }
 /// A team made from scratch: `POST beta/teams/create`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct NewTeam {
+    /// The name typed, without the policy's prefix and suffix.
     pub name: String,
     pub description: String,
     pub visibility: TeamVisibility,
+    pub prefix: String,
+    pub suffix: String,
+    /// The mail nickname `validateNaming` gave the name.
+    pub alias: Option<String>,
+    /// The sublabel's id, or else the label's.
+    pub sensitivity_label: Option<String>,
+    pub classification: Option<String>,
+    pub validation_required: bool,
+}
+/// What the tenant asks of a new team (`groupsSettings`, sensitivity labels); empty without a policy.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TeamPolicy {
+    pub prefix: String,
+    pub suffix: String,
+    pub mail_nickname_prefix: String,
+    pub mail_nickname_suffix: String,
+    /// The name goes through `validateNaming` before the team is created.
+    pub validation_required: bool,
+    /// Sensitivity labels, when the tenant has turned them on.
+    pub labels: Vec<SensitivityLabel>,
+    pub labels_mandatory: bool,
+    /// Classifications, offered only when the tenant has no sensitivity labels.
+    pub classifications: Vec<Classification>,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SensitivityLabel {
+    pub id: String,
+    pub name: String,
+    pub tooltip: String,
+    pub is_default: bool,
+    pub priority: Option<i64>,
+    pub allow_private: bool,
+    pub allow_public: bool,
+    pub sub_labels: Vec<SensitivityLabel>,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Classification {
+    pub name: String,
+    pub description: String,
+    pub is_default: bool,
+}
+/// The answer of `beta/teams/validateNaming`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TeamNaming {
+    /// Set when the name is valid.
+    pub mail_nickname: Option<String>,
+    /// `ContainsBlockedWord` or `MissingPrefixSuffix`.
+    pub code: Option<String>,
+    pub blocked_word: Option<String>,
+    pub display_name_prefix: Option<String>,
+    pub display_name_suffix: Option<String>,
+    pub mail_nickname_prefix: Option<String>,
+    pub mail_nickname_suffix: Option<String>,
 }
 /// A team of the "Join or create a team" gallery.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,13 +115,87 @@ struct GalleryEntry {
 
 /// Body of `beta/teams/create`: `accessType` 1 Private, 3 Public (also org-wide).
 fn create_body(team: &NewTeam) -> Value {
-    json!({
+    let mut body = json!({
+        "displayNamePrefix": team.prefix,
+        "displayNameSuffix": team.suffix,
         "displayName": team.name.trim(),
         "description": team.description.trim(),
         "accessType": if team.visibility == TeamVisibility::Private { 1 } else { 3 },
         "isTenantWide": team.visibility == TeamVisibility::OrgWide,
-        "sensitivityLabelId": null,
-        "validationRequired": false,
+        "sensitivityLabelId": team.sensitivity_label,
+        "validationRequired": team.validation_required,
+    });
+    if let Some(alias) = &team.alias {
+        body["alias"] = json!(alias);
+    }
+    // A label replaces the classification, as in the web client.
+    if team.sensitivity_label.is_none()
+        && let Some(classification) = &team.classification
+    {
+        body["classification"] = json!(classification);
+    }
+    body
+}
+/// The first entry of `groupsSettings`: (naming flags, labels turned on, classifications).
+fn group_settings(v: &Value) -> (bool, bool, bool, Vec<Classification>) {
+    let settings = v.get(0).unwrap_or(&Value::Null);
+    let flag = |key: &str| settings.get(key).and_then(Value::as_bool) == Some(true);
+    // Real accounts answer `classifications` where the web client's query names `classificationSettings`.
+    let classifications = settings
+        .get("classificationSettings")
+        .or_else(|| settings.get("classifications"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let text = |key: &str| c.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+            let name = c.as_str().map(str::to_owned).unwrap_or_else(|| text("name"));
+            (!name.is_empty()).then(|| Classification {
+                name,
+                description: text("description"),
+                is_default: c.get("isDefault").and_then(Value::as_bool) == Some(true),
+            })
+        })
+        .collect();
+    (
+        flag("isNamePrefixSuffixRequired"),
+        flag("isNameValidationRequired"),
+        flag("hasTenantEnabledSensitivityLabels"),
+        classifications,
+    )
+}
+/// A label of `beta/users/sensitivityLabels`; `ProtectGroup` actions forbid private or public teams.
+fn sensitivity_label(v: &Value) -> Option<SensitivityLabel> {
+    if v.is_null() {
+        return None;
+    }
+    let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let protect = |privacy: &str| {
+        v.get("labelActions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|a| {
+                a.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case("ProtectGroup"))
+                    && a.get("privacy").and_then(Value::as_str).is_some_and(|p| p.eq_ignore_ascii_case(privacy))
+            })
+    };
+    Some(SensitivityLabel {
+        id: text("id"),
+        name: text("displayName"),
+        tooltip: text("toolTip"),
+        is_default: v.get("isDefault").and_then(Value::as_bool) == Some(true),
+        // `priority || undefined` in the web client: 0 sorts with the labels without one.
+        priority: v.get("priority").and_then(Value::as_i64).filter(|p| *p != 0),
+        allow_private: !protect("public"),
+        allow_public: !protect("private"),
+        sub_labels: v
+            .get("subLabels")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(sensitivity_label)
+            .collect(),
     })
 }
 /// `{"value": …}` of a middle tier answer, or the answer itself.
@@ -158,6 +288,89 @@ impl<A: Authenticator> ChatClient<A> {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| missing("createTeam"))
+    }
+    /// The tenant's rules for a new team; a failed call leaves its part out, as there is no policy then.
+    pub async fn team_policy(&self, user_oid: &str) -> TeamPolicy {
+        let (settings, labels, mandatory) = tokio::join!(
+            self.mt(
+                "userGroupSettings",
+                Method::POST,
+                "beta/users/groupsSettings",
+                Some(json!([user_oid])),
+            ),
+            self.mt(
+                "getSensitivityLabels",
+                Method::GET,
+                "beta/users/sensitivityLabels?includeUnscopedLabels=false",
+                None,
+            ),
+            self.mt(
+                "getSensitivityPolicySettings",
+                Method::GET,
+                "beta/users/sensitivityPolicySettings",
+                None,
+            ),
+        );
+        let (prefix_suffix, validation_required, labels_enabled, classifications) =
+            group_settings(&value(settings.unwrap_or_default()));
+        let mut policy = TeamPolicy {
+            validation_required,
+            labels_mandatory: mandatory
+                .ok()
+                .and_then(|v| value(v).get("isMandatory").and_then(Value::as_bool))
+                == Some(true),
+            ..TeamPolicy::default()
+        };
+        if labels_enabled {
+            policy.labels = labels
+                .ok()
+                .map(value)
+                .as_ref()
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(sensitivity_label)
+                .collect();
+        } else {
+            policy.classifications = classifications;
+        }
+        if prefix_suffix
+            && let Ok(naming) = self.validate_team_name("", &policy).await
+        {
+            policy.prefix = naming.display_name_prefix.unwrap_or_default();
+            policy.suffix = naming.display_name_suffix.unwrap_or_default();
+            policy.mail_nickname_prefix = naming.mail_nickname_prefix.unwrap_or_default();
+            policy.mail_nickname_suffix = naming.mail_nickname_suffix.unwrap_or_default();
+        }
+        policy
+    }
+    /// Checks `name` against the naming policy; an empty name only reads the prefix and suffix.
+    pub async fn validate_team_name(
+        &self,
+        name: &str,
+        policy: &TeamPolicy,
+    ) -> Result<TeamNaming, Error> {
+        let body = if name.is_empty() {
+            json!({"displayName": ""})
+        } else {
+            json!({
+                "displayName": name,
+                "displayNamePrefix": policy.prefix,
+                "displayNameSuffix": policy.suffix,
+                "mailNickNamePrefix": policy.mail_nickname_prefix,
+                "mailNickNameSuffix": policy.mail_nickname_suffix,
+            })
+        };
+        let v = value(
+            self.mt(
+                "validateTeamName",
+                Method::POST,
+                "beta/teams/validateNaming",
+                Some(body),
+            )
+            .await?,
+        );
+        Ok(serde_json::from_value(v).unwrap_or_default())
     }
     /// Creates a standard or private channel; returns its id.
     pub async fn create_channel(
@@ -319,13 +532,68 @@ mod tests {
     fn create_bodies_use_the_middle_tier_access_types() {
         let team = NewTeam {
             name: " Design ".into(),
-            description: String::new(),
             visibility: TeamVisibility::OrgWide,
+            ..NewTeam::default()
         };
         let body = create_body(&team);
         assert_eq!(body["displayName"], "Design");
         assert_eq!(body["accessType"], 3);
         assert_eq!(body["isTenantWide"], true);
+        assert_eq!(body["sensitivityLabelId"], Value::Null);
+        assert_eq!(body["validationRequired"], false);
+        assert!(body.get("alias").is_none() && body.get("classification").is_none());
+    }
+    #[test]
+    fn create_bodies_carry_the_naming_policy_and_the_label() {
+        let team = NewTeam {
+            name: "Design".into(),
+            prefix: "GRP-".into(),
+            suffix: "-FR".into(),
+            alias: Some("grp-design-fr".into()),
+            sensitivity_label: Some("sub".into()),
+            classification: Some("Interne".into()),
+            validation_required: true,
+            ..NewTeam::default()
+        };
+        let body = create_body(&team);
+        assert_eq!(body["displayName"], "Design", "the prefix and suffix travel apart");
+        assert_eq!(body["displayNamePrefix"], "GRP-");
+        assert_eq!(body["displayNameSuffix"], "-FR");
+        assert_eq!(body["alias"], "grp-design-fr");
+        assert_eq!(body["sensitivityLabelId"], "sub");
+        assert!(body.get("classification").is_none(), "a label replaces it");
+        let body = create_body(&NewTeam {
+            sensitivity_label: None,
+            ..team
+        });
+        assert_eq!(body["classification"], "Interne");
+    }
+    #[test]
+    fn group_settings_default_to_no_policy() {
+        // As on a real account without a policy.
+        let real = json!([{"classifications": [], "favDefaultChannelsLimit": 5, "guestAccess": {},
+            "isUserAllowedToCreateTeam": true, "usageGuidelineUrl": "", "userId": "u", "verifiedDomains": []}]);
+        assert_eq!(group_settings(&real), (false, false, false, vec![]));
+        let policy = json!([{"isNamePrefixSuffixRequired": true, "isNameValidationRequired": true,
+            "hasTenantEnabledSensitivityLabels": true,
+            "classificationSettings": [{"name": "Interne", "description": "Usage interne", "isDefault": true}]}]);
+        let (prefix, validation, labels, classifications) = group_settings(&policy);
+        assert!(prefix && validation && labels);
+        assert_eq!(classifications[0].name, "Interne");
+        assert!(classifications[0].is_default);
+    }
+    #[test]
+    fn protect_group_actions_forbid_a_privacy() {
+        let label = sensitivity_label(&json!({"id": "c", "displayName": "Confidentiel", "priority": 0,
+            "labelActions": [{"name": "protectgroup", "privacy": "Private"}],
+            "subLabels": [{"id": "s", "displayName": "Tous", "priority": 2,
+                "labelActions": [{"name": "ProtectGroup", "privacy": "public"}]}]}))
+        .unwrap();
+        assert!(label.allow_private && !label.allow_public);
+        assert_eq!(label.priority, None, "0 counts as no priority");
+        let sub = &label.sub_labels[0];
+        assert!(!sub.allow_private && sub.allow_public);
+        assert_eq!(sub.priority, Some(2));
     }
     #[test]
     fn gallery_keeps_joinable_teams_only() {
