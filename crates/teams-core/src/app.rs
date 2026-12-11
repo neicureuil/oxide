@@ -2726,6 +2726,7 @@ async fn load_workspace_data(client: Client) -> Result<Workspace, CoreError> {
             false
         }
     };
+    let folders_known = startup.conversation_folders.is_some();
     let mut result = workspace(startup);
     let preferences = preferences.ok();
     result.team_order = preferences.as_ref().and_then(team_list::parse_order);
@@ -2734,6 +2735,10 @@ async fn load_workspace_data(client: Client) -> Result<Workspace, CoreError> {
     {
         result.favorites = Some(order.iter().cloned().collect());
         result.favorite_order = order;
+    }
+    // A clean startup with folders but no Favorites one has no pins, rather than the legacy sticky flags.
+    if folders_known {
+        result.favorites.get_or_insert_default();
     }
     result.preferences = preferences;
     if result.teams.is_empty() && (!startup_ok || !teams_ok) {
@@ -2889,7 +2894,7 @@ fn workspace(mut startup: Startup) -> Workspace {
         .unwrap_or_default();
     // A delta lists only the folders that changed: without the Favorites folder, the pins stay as they were.
     let favorites: Option<HashSet<String>> =
-        folder.map(|_| favorite_order.iter().cloned().collect());
+        folder.is_some().then(|| favorite_order.iter().cloned().collect());
     let (shown, hidden): (Vec<_>, Vec<_>) = startup.chats.iter().partition(|c| {
         c.visible_in_chat_list(favorites.as_ref().is_some_and(|ids| ids.contains(&c.id)))
     });
