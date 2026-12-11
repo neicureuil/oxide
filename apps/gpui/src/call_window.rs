@@ -1427,6 +1427,32 @@ fn menu_up(
     .into_any_element()
 }
 
+/// A control-bar button that opens a menu; `on` paints it red, like a running recording.
+fn menu_button(
+    id: &'static str,
+    glyph: Icon,
+    tooltip: String,
+    on: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w(px(44.))
+        .h(px(38.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(10.))
+        .cursor_pointer()
+        .bg(if on { theme.danger } else { theme.input })
+        .child(icon(
+            glyph,
+            px(16.),
+            if on { gpui::white() } else { theme.text },
+        ))
+        .tooltip(widgets::tooltip(tooltip, *theme))
+}
+
 fn closer(cx: &mut Context<Oxide>) -> impl Fn(&mut Window, &mut App) + 'static {
     let entity = cx.entity().downgrade();
     move |_, cx| {
@@ -1446,26 +1472,17 @@ fn record_menu(this: &mut Oxide, call: &ActiveCallView, cx: &mut Context<Oxide>)
     );
     let on = local || cloud;
     let open = this.popup_open("call.record");
-    let button = div()
-        .id("call-record")
-        .w(px(44.))
-        .h(px(38.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(10.))
-        .cursor_pointer()
-        .bg(if on { theme.danger } else { theme.input })
-        .child(icon(
-            Icon::Record,
-            px(16.),
-            if on { gpui::white() } else { theme.text },
-        ))
-        .tooltip(widgets::tooltip(tr("ui.call_window.record"), theme))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.toggle_popup("call.record", cx);
-            redraw(this, cx);
-        }));
+    let button = menu_button(
+        "call-record",
+        Icon::Record,
+        tr("ui.call_window.record"),
+        on,
+        &theme,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.toggle_popup("call.record", cx);
+        redraw(this, cx);
+    }));
     let menu = open.then(|| {
         let mut items = Vec::new();
         let can_record = call.can_record;
@@ -1547,22 +1564,17 @@ fn layout_menu(this: &mut Oxide, call: &ActiveCallView, cx: &mut Context<Oxide>)
     let theme = this.theme;
     let current = this.ui.call.layout.current();
     let open = this.popup_open("call.layout");
-    let button = div()
-        .id("call-layout")
-        .w(px(44.))
-        .h(px(38.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(10.))
-        .cursor_pointer()
-        .bg(theme.input)
-        .child(icon(current.icon(), px(16.), theme.text))
-        .tooltip(widgets::tooltip(tr("ui.call_window.layout"), theme))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.toggle_popup("call.layout", cx);
-            redraw(this, cx);
-        }));
+    let button = menu_button(
+        "call-layout",
+        current.icon(),
+        tr("ui.call_window.layout"),
+        false,
+        &theme,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.toggle_popup("call.layout", cx);
+        redraw(this, cx);
+    }));
     let menu = open.then(|| {
         let mut items: Vec<AnyElement> = CallLayout::ALL
             .into_iter()
@@ -1617,6 +1629,70 @@ fn layout_menu(this: &mut Oxide, call: &ActiveCallView, cx: &mut Context<Oxide>)
         menu_up(items, &theme, closer(cx))
     });
     // The menu anchors at the button's top edge and opens upward.
+    div()
+        .flex()
+        .flex_col()
+        .children(menu)
+        .child(button)
+        .into_any_element()
+}
+
+/// Microphone, speaker and camera, switched during the call and kept as the choice for the next ones.
+fn devices_menu(this: &mut Oxide, cx: &mut Context<Oxide>) -> AnyElement {
+    let theme = this.theme;
+    let open = this.popup_open("call.devices");
+    let button = menu_button(
+        "call-devices",
+        Icon::Gear,
+        tr("ui.call_window.devices"),
+        false,
+        &theme,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        // Elsewhere a refresh opens the audio module, which the call holds.
+        #[cfg(target_os = "macos")]
+        if !this.popup_open("call.devices") {
+            this.ui.call.devices.refresh();
+        }
+        this.toggle_popup("call.devices", cx);
+        redraw(this, cx);
+    }));
+    let menu = open.then(|| {
+        call_devices::ensure_devices(this);
+        let mut items: Vec<AnyElement> = Vec::new();
+        for (kind, title) in [
+            (DeviceKind::Microphone, "ui.call_window.microphone"),
+            (DeviceKind::Speaker, "ui.call_window.speaker"),
+            (DeviceKind::Camera, "ui.call_window.camera"),
+        ] {
+            if !items.is_empty() {
+                items.push(
+                    div()
+                        .my_1()
+                        .child(widgets::divider(&theme))
+                        .into_any_element(),
+                );
+            }
+            items.push(
+                div()
+                    .px(px(12.))
+                    .py(px(4.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child(tr(title))
+                    .into_any_element(),
+            );
+            items.extend(call_devices::menu_items(
+                this,
+                kind,
+                false,
+                &format!("devices-{kind:?}"),
+                cx,
+            ));
+        }
+        menu_up(items, &theme, closer(cx))
+    });
     div()
         .flex()
         .flex_col()
@@ -1734,6 +1810,7 @@ fn controls(this: &mut Oxide, call: &ActiveCallView, cx: &mut Context<Oxide>) ->
             cx.listener(move |this, _, _, _| send(this, CallAction::SetSpeaker { on: !speaker })),
         ),
     );
+    bar = bar.child(devices_menu(this, cx));
     if connected {
         bar = bar.child(layout_menu(this, call, cx));
     }

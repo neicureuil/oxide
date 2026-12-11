@@ -76,6 +76,8 @@ protocol MediaEngine: AnyObject {
     func applySendLimits(callId: String, _ limits: SendLimits)
     /// Plays or silences the other participants on this device.
     func setSpeaker(callId: String, on: Bool)
+    /// Moves the current call to the chosen devices.
+    func applyDevices()
     /// When the local recording (this Mac only, audio) began; nil when not recording.
     var localRecordingStarted: Date? { get }
     /// Records the call's microphone and participants into `url` (`.m4a`) until stopped or the call closes.
@@ -136,6 +138,7 @@ final class DemoMediaEngine: MediaEngine {
     var chosenScreen: ScreenChoice?
     func applySendLimits(callId: String, _ limits: SendLimits) {}
     func setSpeaker(callId: String, on: Bool) {}
+    func applyDevices() {}
     @ObservationIgnored private var recorder: LocalRecorder?
     private(set) var localRecordingStarted: Date?
     var lastLocalRecording: URL?

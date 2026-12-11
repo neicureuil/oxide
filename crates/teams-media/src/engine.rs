@@ -432,15 +432,25 @@ impl Actor {
                 }
             }
             Command::Devices(devices) => {
-                if let Some(call) = &self.call {
+                let audio_changed = devices.microphone != self.devices.microphone
+                    || devices.speaker != self.devices.speaker;
+                let camera_changed = devices.camera != self.devices.camera;
+                self.devices = devices;
+                if let Some(call) = self
+                    .call
+                    .as_ref()
+                    .filter(|_| audio_changed && !self.synthetic)
+                {
                     crate::devices::apply(
                         &call.factory,
-                        devices.microphone.as_ref(),
-                        devices.speaker.as_ref(),
+                        self.devices.microphone.as_ref(),
+                        self.devices.speaker.as_ref(),
                     );
                     restart_audio(&call.factory);
                 }
-                self.devices = devices;
+                if camera_changed {
+                    self.switch_camera().await;
+                }
             }
             Command::Pcm(sink) => {
                 self.pcm = sink;
@@ -596,24 +606,7 @@ impl Actor {
                         if call.camera.is_none() {
                             return;
                         }
-                        if negotiated(call) {
-                            self.set_camera(&id, false).await;
-                        } else {
-                            stop_camera(call);
-                            if let Some(line) = &call.camera_line {
-                                stop_sending(line);
-                            }
-                            self.emit(MediaEvent::Video {
-                                call_id: id.clone(),
-                                slot: VideoSlot::Camera,
-                                present: false,
-                            });
-                        }
-                        let reason = Some(text("camera_stopped"));
-                        self.emit(MediaEvent::CameraStopped {
-                            call_id: id,
-                            reason,
-                        });
+                        self.camera_lost(id).await;
                     }
                     VideoSlot::Screen => {
                         self.set_screen_share(&id, false, None).await;
@@ -1252,6 +1245,63 @@ impl Actor {
             present: true,
         });
         Some(track)
+    }
+
+    /// The camera stopped capturing: its line stops sending, and the app is told why.
+    async fn camera_lost(&mut self, id: String) {
+        let Some(call) = self.call_mut(&id) else {
+            return;
+        };
+        if negotiated(call) {
+            self.set_camera(&id, false).await;
+        } else {
+            call.pending_camera = None;
+            stop_camera(call);
+            if let Some(line) = &call.camera_line {
+                stop_sending(line);
+            }
+            self.emit(MediaEvent::Video {
+                call_id: id.clone(),
+                slot: VideoSlot::Camera,
+                present: false,
+            });
+        }
+        let reason = Some(text("camera_stopped"));
+        self.emit(MediaEvent::CameraStopped {
+            call_id: id,
+            reason,
+        });
+    }
+
+    /// Moves a running capture to the chosen camera; the line keeps its direction, so no renegotiation.
+    async fn switch_camera(&mut self) {
+        let Some(mut call) = self.call.take() else {
+            return;
+        };
+        if call.camera.is_none() {
+            self.call = Some(call);
+            return;
+        }
+        let enabled = call.camera_track.as_ref().is_some_and(|t| t.enabled());
+        stop_camera(&mut call);
+        let track = self.start_camera(&mut call);
+        if let Some(track) = &track {
+            track.set_enabled(enabled);
+            if let Some(line) = call
+                .camera_line
+                .as_ref()
+                .filter(|l| l.sender().track().is_some())
+            {
+                let _ = line
+                    .sender()
+                    .set_track(Some(MediaStreamTrack::Video(track.clone())));
+            }
+        }
+        let id = call.id.clone();
+        self.call = Some(call);
+        if track.is_none() {
+            self.camera_lost(id).await;
+        }
     }
 
     /// The camera line changes direction and renegotiates (web client's `startRenegotiationAsync`).

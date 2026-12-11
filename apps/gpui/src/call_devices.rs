@@ -48,7 +48,7 @@ fn chosen(this: &Oxide, kind: DeviceKind) -> String {
 }
 
 /// Stores the device (by UID / unique id; empty for the system default) and restarts what uses it.
-fn choose(this: &mut Oxide, kind: DeviceKind, id: String, cx: &mut Context<Oxide>) {
+pub fn choose(this: &mut Oxide, kind: DeviceKind, id: String, cx: &mut Context<Oxide>) {
     match kind {
         DeviceKind::Microphone => this.prefs.microphone = id,
         DeviceKind::Speaker => this.prefs.speaker = id,
@@ -82,18 +82,13 @@ fn choose(this: &mut Oxide, kind: DeviceKind, id: String, cx: &mut Context<Oxide
         }
         DeviceKind::Speaker => {}
     }
+    if this.ui.call.media.call_id.is_some() && !this.demo {
+        crate::media_engine::apply_devices(this);
+    }
 }
 
-/// A device menu: "System default", each connected device, and a disconnected choice kept as such.
-/// `settings`: the Settings page's labels (with the default device's name).
-pub fn picker(
-    this: &mut Oxide,
-    kind: DeviceKind,
-    settings: bool,
-    cx: &mut Context<Oxide>,
-) -> AnyElement {
-    ensure_devices(this);
-    let theme = this.theme;
+/// A device menu's entries ("System default", devices, a disconnected choice) and the chosen id; `settings`: Settings' labels.
+pub fn entries(this: &Oxide, kind: DeviceKind, settings: bool) -> (Vec<(String, String)>, String) {
     let devices = &this.ui.call.devices;
     let options: Vec<(String, String)> = match kind {
         DeviceKind::Microphone => devices
@@ -130,25 +125,70 @@ pub fn picker(
     } else {
         tr("ui.call_window.system_default")
     };
-    let missing = tr(if settings {
-        "ui.device_settings_section.device_not_connected"
-    } else {
-        "ui.call_window.device_not_connected"
-    });
     let selection = chosen(this, kind);
-    let label = if selection.is_empty() {
-        system.clone()
-    } else {
-        options
-            .iter()
-            .find(|(id, _)| *id == selection)
-            .map_or(missing.clone(), |(_, name)| name.clone())
-    };
-    let mut entries: Vec<(String, String)> = vec![(String::new(), system)];
-    entries.extend(options.iter().cloned());
-    if !selection.is_empty() && !options.iter().any(|(id, _)| *id == selection) {
-        entries.push((selection.clone(), missing));
+    let missing = !selection.is_empty() && !options.iter().any(|(id, _)| *id == selection);
+    let mut entries = vec![(String::new(), system)];
+    entries.extend(options);
+    if missing {
+        entries.push((
+            selection.clone(),
+            tr(if settings {
+                "ui.device_settings_section.device_not_connected"
+            } else {
+                "ui.call_window.device_not_connected"
+            }),
+        ));
     }
+    (entries, selection)
+}
+
+/// The menu items of [`entries`], the chosen one checked; a click stores the device.
+pub fn menu_items(
+    this: &Oxide,
+    kind: DeviceKind,
+    settings: bool,
+    key: &str,
+    cx: &mut Context<Oxide>,
+) -> Vec<AnyElement> {
+    let theme = this.theme;
+    let (entries, selection) = entries(this, kind, settings);
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, name))| {
+            let selected = id == selection;
+            widgets::menu_item(
+                gpui::SharedString::from(format!("{key}.{i}")),
+                selected.then_some(Icon::Check),
+                name,
+                &theme,
+            )
+            .when(!selected, |d| d.pl(px(31.)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.close_popup(cx);
+                choose(this, kind, id.clone(), cx);
+                crate::call_window::redraw(this, cx);
+            }))
+            .into_any_element()
+        })
+        .collect()
+}
+
+/// A device menu (see [`entries`]) behind a button showing the chosen device.
+pub fn picker(
+    this: &mut Oxide,
+    kind: DeviceKind,
+    settings: bool,
+    cx: &mut Context<Oxide>,
+) -> AnyElement {
+    ensure_devices(this);
+    let theme = this.theme;
+    let (entries, selection) = entries(this, kind, settings);
+    let label = entries
+        .iter()
+        .find(|(id, _)| *id == selection)
+        .map(|(_, name)| name.clone())
+        .unwrap_or_default();
     let key = format!("devices.{kind:?}.{settings}");
     let open = this.popup_open(&key);
     let toggle_key = key.clone();
@@ -186,26 +226,7 @@ pub fn picker(
         )
         .child(icon(Icon::ChevronDown, px(12.), theme.muted));
     let menu = open.then(|| {
-        let items: Vec<AnyElement> = entries
-            .into_iter()
-            .enumerate()
-            .map(|(i, (id, name))| {
-                let selected = id == selection;
-                widgets::menu_item(
-                    gpui::SharedString::from(format!("{key}.{i}")),
-                    selected.then_some(Icon::Check),
-                    name,
-                    &theme,
-                )
-                .when(!selected, |d| d.pl(px(31.)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.close_popup(cx);
-                    choose(this, kind, id.clone(), cx);
-                    crate::call_window::redraw(this, cx);
-                }))
-                .into_any_element()
-            })
-            .collect();
+        let items = menu_items(this, kind, settings, &key, cx);
         widgets::popover(
             Corner::TopLeft,
             div().max_h(px(320.)).children(items),

@@ -54,7 +54,7 @@ final class RustMediaEngine: MediaEngine {
             let camera = video && !synthetic ? await MediaPermissions.request(.video) : false
             if video && !camera { diagnostics.cameraPermissionDenied = true }
             guard self.callId == callId else { return }
-            core.setDevices(microphone: Self.microphone(), speaker: Self.speaker(), camera: Self.camera())
+            applyDevices()
             core.prepare(callId: callId, iceServers: iceServers, video: camera, muted: muted, speaker: speaker,
                          cameraLines: UInt32(max(0, cameraLines)), remoteOffer: remoteOffer)
         }
@@ -89,7 +89,7 @@ final class RustMediaEngine: MediaEngine {
                     diagnostics.cameraPermissionDenied = true
                     return
                 }
-                core.setDevices(microphone: Self.microphone(), speaker: Self.speaker(), camera: Self.camera())
+                applyDevices()
             }
             core.setCamera(callId: callId, on: on)
         }
@@ -113,6 +113,11 @@ final class RustMediaEngine: MediaEngine {
 
     func setSpeaker(callId: String, on: Bool) {
         core.setSpeaker(callId: callId, on: on)
+    }
+
+    func applyDevices() {
+        guard callId != nil else { return }
+        core.setDevices(microphone: Self.microphone(), speaker: Self.speaker(), camera: Self.camera())
     }
 
     func startLocalRecording(callId: String, url: URL) throws {
