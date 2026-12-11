@@ -10841,9 +10841,15 @@ public enum CalendarAction: Equatable, Hashable {
     case save
     case delete(series: Bool
     )
-    case cancel(series: Bool
+    /**
+     * `message`: the note sent to the attendees.
+     */
+    case cancel(series: Bool, message: String
     )
-    case respond(response: String, series: Bool
+    /**
+     * `message`: the note sent to the organizer.
+     */
+    case respond(response: String, series: Bool, message: String
     )
     case searchPeople(query: String
     )
@@ -10894,10 +10900,10 @@ public struct FfiConverterTypeCalendarAction: FfiConverterRustBuffer {
         case 10: return .delete(series: try FfiConverterBool.read(from: &buf)
         )
         
-        case 11: return .cancel(series: try FfiConverterBool.read(from: &buf)
+        case 11: return .cancel(series: try FfiConverterBool.read(from: &buf), message: try FfiConverterString.read(from: &buf)
         )
         
-        case 12: return .respond(response: try FfiConverterString.read(from: &buf), series: try FfiConverterBool.read(from: &buf)
+        case 12: return .respond(response: try FfiConverterString.read(from: &buf), series: try FfiConverterBool.read(from: &buf), message: try FfiConverterString.read(from: &buf)
         )
         
         case 13: return .searchPeople(query: try FfiConverterString.read(from: &buf)
@@ -10960,15 +10966,17 @@ public struct FfiConverterTypeCalendarAction: FfiConverterRustBuffer {
             FfiConverterBool.write(series, into: &buf)
             
         
-        case let .cancel(series):
+        case let .cancel(series,message):
             writeInt(&buf, Int32(11))
             FfiConverterBool.write(series, into: &buf)
+            FfiConverterString.write(message, into: &buf)
             
         
-        case let .respond(response,series):
+        case let .respond(response,series,message):
             writeInt(&buf, Int32(12))
             FfiConverterString.write(response, into: &buf)
             FfiConverterBool.write(series, into: &buf)
+            FfiConverterString.write(message, into: &buf)
             
         
         case let .searchPeople(query):

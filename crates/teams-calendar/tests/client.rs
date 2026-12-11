@@ -9,7 +9,7 @@ use teams_calendar::{CalendarClient, Error, Event, Response};
 use url::Url;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
-    matchers::{body_partial_json, header, method, path, query_param},
+    matchers::{body_json, body_partial_json, header, method, path, query_param},
 };
 struct Auth {
     base: Url,
@@ -142,26 +142,26 @@ async fn mutations_handle_empty_responses_and_rsvp_wire_values() {
         .await;
     Mock::given(method("PUT"))
         .and(path("/mt/v2.0/me/calendars/events/id/cancel"))
-        .and(body_partial_json(
-            json!({"conversationId":"19:meeting@thread.v2"}),
+        .and(body_json(
+            json!({"conversationId":"19:meeting@thread.v2","cancellationMessage":"Reporté"}),
         ))
         .respond_with(ResponseTemplate::new(204))
         .expect(1)
         .mount(&server)
         .await;
     client.delete("id").await.unwrap();
-    client.cancel(&e).await.unwrap();
+    client.cancel(&e, "Reporté").await.unwrap();
     for response in [Response::Accept, Response::Tentative, Response::Decline] {
         Mock::given(method("PUT"))
             .and(path("/mt/v2.0/me/calendars/events/id/respond"))
-            .and(body_partial_json(
-                json!({"responseType":response.wire(),"sendResponse":true}),
+            .and(body_json(
+                json!({"responseType":response.wire(),"sendResponse":true,"comment":"Merci"}),
             ))
             .respond_with(ResponseTemplate::new(204))
             .expect(1)
             .mount(&server)
             .await;
-        client.respond("id", response).await.unwrap();
+        client.respond("id", response, "Merci").await.unwrap();
     }
 }
 #[tokio::test]

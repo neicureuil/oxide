@@ -16,6 +16,10 @@ pub struct Person {
     pub friendly_name: String,
     pub email: String,
     pub role: Option<String>,
+    /// Resolved through `fetchFederated`: another tenant (`isFederated`).
+    pub federated: bool,
+    /// `userType: "Guest"`.
+    pub guest: bool,
 }
 impl<'de> Deserialize<'de> for Person {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -35,6 +39,10 @@ impl<'de> Deserialize<'de> for Person {
             user_principal_name: Option<String>,
             #[serde(default, deserialize_with = "csa_role")]
             role: Option<String>,
+            #[serde(alias = "federated")]
+            is_federated: Option<bool>,
+            user_type: Option<String>,
+            guest: Option<bool>,
         }
         let profile = Profile::deserialize(deserializer)?;
         let id = profile
@@ -68,6 +76,9 @@ impl<'de> Deserialize<'de> for Person {
                 .find(|s| !s.trim().is_empty())
                 .unwrap_or_default(),
             role: profile.role,
+            federated: profile.is_federated.unwrap_or_default(),
+            guest: profile.guest.unwrap_or_default()
+                || profile.user_type.as_deref() == Some("Guest"),
         })
     }
 }
@@ -318,7 +329,14 @@ impl<A: Authenticator> ChatClient<A> {
                 HeaderMap::new(),
             )
             .await?;
-        decode_value_list("federated profiles", response)
+        let people: Vec<Person> = decode_value_list("federated profiles", response)?;
+        Ok(people
+            .into_iter()
+            .map(|p| Person {
+                federated: true,
+                ..p
+            })
+            .collect())
     }
 }
 

@@ -155,7 +155,7 @@ pub fn event_button(
             *theme,
         ))
         .when(!busy, |d| {
-            d.on_click(cx.listener(move |this, _, _, _| calendar::select(this, &id_value)))
+            d.on_click(cx.listener(move |this, _, _, cx| calendar::select(this, &id_value, cx)))
         })
         .child(content);
     event_chip(button, status, selected, theme)
@@ -188,7 +188,7 @@ pub fn banner_button(
             *theme,
         ))
         .when(!busy, |d| {
-            d.on_click(cx.listener(move |this, _, _, _| calendar::select(this, &id_value)))
+            d.on_click(cx.listener(move |this, _, _, cx| calendar::select(this, &id_value, cx)))
         })
         .child(
             div()
@@ -460,7 +460,7 @@ pub fn next_meeting(this: &Oxide, theme: &Theme, cx: &mut Context<Oxide>) -> Any
                         .text_color(theme.text)
                         .line_clamp(2)
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, _| calendar::select(this, &id)))
+                        .on_click(cx.listener(move |this, _, _, cx| calendar::select(this, &id, cx)))
                         .child(title(&next.event)),
                 )
                 .child(
@@ -773,7 +773,7 @@ fn agenda_row(
         .when(!selected && soon, |d| d.bg(theme.accent_soft.opacity(0.4)))
         .tooltip(widgets::tooltip(title(e), *theme))
         .when(!model.busy, |d| {
-            d.on_click(cx.listener(move |this, _, _, _| calendar::select(this, &id_value)))
+            d.on_click(cx.listener(move |this, _, _, cx| calendar::select(this, &id_value, cx)))
         })
         .child(
             div()

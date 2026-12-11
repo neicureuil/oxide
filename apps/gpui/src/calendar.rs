@@ -5,12 +5,13 @@ use crate::calendar_editor::{self, Editor};
 use crate::calendar_model::{self as model_, DAY_HEIGHT, HOUR, Index, layout};
 use crate::calendar_parts::{self as parts, outline_icon_button, primary_icon_button, segmented};
 use crate::icons::{Icon, icon};
+use crate::input::TextInput;
 use crate::oxide::{Oxide, text, tr};
 use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
 use gpui::{
-    AnyElement, Context, FocusHandle, FontWeight, Hsla, KeyDownEvent, ScrollHandle, SharedString,
-    Task, Window, div, point, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent, ScrollHandle,
+    SharedString, Task, Window, div, point, prelude::*, px,
 };
 use std::time::Duration;
 use teams_core::{Action, CalendarAction, CalendarEventView, CalendarView, CallAction, Nav};
@@ -66,6 +67,8 @@ pub struct Ui {
     pub rail_month: Day,
     rail_anchor: Day,
     pub editor: Editor,
+    /// Sent with an answer or a cancellation of the selected event.
+    pub note: Entity<TextInput>,
     /// Drawn on the last frame: the next appearance reloads the period and scrolls to the morning.
     visible: bool,
     sent_range: Option<(String, String)>,
@@ -90,6 +93,7 @@ impl Ui {
             rail_month: today,
             rail_anchor: today,
             editor: Editor::new(window, cx),
+            note: cx.new(|cx| TextInput::new(cx, tr("ui.calendar_screen.message_optional"))),
             visible: false,
             sent_range: None,
             scroll_pending: true,
@@ -105,8 +109,18 @@ pub fn send(this: &Oxide, action: CalendarAction) {
     this.send(Action::Calendar { action });
 }
 
-pub fn select(this: &mut Oxide, id: &str) {
+pub fn select(this: &mut Oxide, id: &str, cx: &mut Context<Oxide>) {
+    take_note(this, cx);
     send(this, CalendarAction::Select { id: id.to_owned() });
+}
+
+/// The note typed for the selected event, emptied once read.
+pub fn take_note(this: &Oxide, cx: &mut Context<Oxide>) -> String {
+    this.ui.calendar.note.update(cx, |input, cx| {
+        let note = input.text().to_owned();
+        input.set_text("", None, cx);
+        note
+    })
 }
 
 pub fn join(this: &mut Oxide, event: &CalendarEventView) {
@@ -987,7 +1001,10 @@ pub fn overlay(
 fn confirm_destructive(this: &mut Oxide, cx: &mut Context<Oxide>) {
     let series = this.ui.calendar.whole_series;
     match this.ui.calendar.destructive.take() {
-        Some(Destructive::Cancel) => send(this, CalendarAction::Cancel { series }),
+        Some(Destructive::Cancel) => {
+            let message = take_note(this, cx);
+            send(this, CalendarAction::Cancel { series, message });
+        }
         Some(Destructive::Delete) => send(this, CalendarAction::Delete { series }),
         None => {}
     }
@@ -1033,7 +1050,7 @@ pub fn debug_step(
             else {
                 return false;
             };
-            select(this, &id);
+            select(this, &id, cx);
         }
         "new" => {
             let anchor = this.ui.calendar.anchor;
@@ -1049,11 +1066,13 @@ pub fn debug_step(
         "series" => this.ui.calendar.whole_series = !this.ui.calendar.whole_series,
         "respond" => {
             let series = this.ui.calendar.whole_series;
+            let message = take_note(this, cx);
             send(
                 this,
                 CalendarAction::Respond {
                     response: arg.to_owned(),
                     series,
+                    message,
                 },
             );
         }

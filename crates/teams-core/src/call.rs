@@ -737,9 +737,7 @@ impl App {
             let person = teams_chat::Person {
                 mri: bot.id.clone(),
                 display_name: "Echo Bot".into(),
-                friendly_name: String::new(),
-                email: String::new(),
-                role: None,
+                ..Default::default()
             };
             return Task::perform(
                 async move {

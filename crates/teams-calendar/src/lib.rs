@@ -389,8 +389,12 @@ impl<A: Authenticator> CalendarClient<A> {
             .await
             .map(drop)
     }
-    pub async fn cancel(&self, event: &Event) -> Result<(), Error> {
-        let mut body = json!({"cancellationMessage":""});
+    /// `message` goes to the attendees with the cancellation; the web leaves the key out when empty.
+    pub async fn cancel(&self, event: &Event, message: &str) -> Result<(), Error> {
+        let mut body = json!({});
+        if !message.trim().is_empty() {
+            body["cancellationMessage"] = json!(message);
+        }
         if let Some(cid) = event
             .extra
             .get("skypeTeamsData")
@@ -408,12 +412,13 @@ impl<A: Authenticator> CalendarClient<A> {
         .await
         .map(drop)
     }
-    pub async fn respond(&self, id: &str, response: Response) -> Result<(), Error> {
-        self.respond_with(id, response, true).await
+    /// `comment` is the message sent to the organizer with the answer.
+    pub async fn respond(&self, id: &str, response: Response, comment: &str) -> Result<(), Error> {
+        self.respond_with(id, response, true, comment).await
     }
     /// `notify: false` doesn't tell the organizer, as the web client does for the exception it answers before its series.
-    pub async fn respond_with(&self, id: &str, response: Response, notify: bool) -> Result<(), Error> {
-        self.request(Method::PUT, self.event_url(id, "respond")?, Some(json!({"responseType":response.wire(),"sendResponse":notify,"comment":"","attendance":"None"}))).await.map(drop)
+    pub async fn respond_with(&self, id: &str, response: Response, notify: bool, comment: &str) -> Result<(), Error> {
+        self.request(Method::PUT, self.event_url(id, "respond")?, Some(json!({"responseType":response.wire(),"sendResponse":notify,"comment":comment}))).await.map(drop)
     }
 }
 

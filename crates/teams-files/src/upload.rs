@@ -13,7 +13,7 @@ use url::Url;
 pub const CHUNK_SIZE: u64 = 10 * 1024 * 1024;
 /// Longest `folderRelativeUrl + "/" + name` SharePoint accepts here.
 const MAX_PATH: usize = 260;
-/// Renames tried on a name conflict (`nom N.ext`).
+/// `FILE_NAME_CONFLICT_MAX_RETRIES`: names tried on a conflict.
 const MAX_RENAMES: u32 = 50;
 
 /// Where an upload goes.
@@ -50,11 +50,23 @@ pub(crate) fn guid(id: &str) -> Result<&str, Error> {
     ok.then_some(id)
         .ok_or_else(|| Error::Invalid(t("files.upload.invalid_file_id").into()))
 }
-/// `rapport.docx` → `rapport 2.docx`.
-fn renamed(name: &str, n: u32) -> String {
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => format!("{stem} {n}.{ext}"),
-        _ => format!("{name} {n}"),
+/// Next name tried on a conflict, as the web's `addStub` retry: `Rapport.DOCX` → `Rapport 1.docx` → `Rapport 2.docx`.
+fn renamed(name: &str) -> String {
+    let stem = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => stem,
+        _ => name,
+    };
+    let ext = crate::extension(name);
+    let (stem, n) = stem
+        .rsplit_once(char::is_whitespace)
+        .filter(|(_, n)| !n.starts_with('0'))
+        .and_then(|(base, n)| Some((base, n.parse::<u32>().ok()?.checked_add(1)?)))
+        .unwrap_or((stem, 1));
+    // The web appends a bare `.` to names without extension, which SharePoint refuses.
+    if ext.is_empty() {
+        format!("{stem} {n}")
+    } else {
+        format!("{stem} {n}.{ext}")
     }
 }
 /// Characters SharePoint refuses in a file name.
@@ -211,7 +223,7 @@ impl<A: Authenticator> FilesClient<A> {
                 }
                 Err(e) if e.spo() == Some(&SpoError::AlreadyPresent) && n < MAX_RENAMES => {
                     n += 1;
-                    current = renamed(name, n);
+                    current = renamed(&current);
                 }
                 Err(e) => return Err(e),
             }
@@ -375,9 +387,11 @@ mod tests {
 
     #[test]
     fn renames_like_teams_and_validates_names() {
-        assert_eq!(renamed("rapport.docx", 2), "rapport 2.docx");
-        assert_eq!(renamed("README", 3), "README 3");
-        assert_eq!(renamed(".env", 2), ".env 2");
+        assert_eq!(renamed("Rapport.DOCX"), "Rapport 1.docx");
+        assert_eq!(renamed("Rapport 1.docx"), "Rapport 2.docx");
+        assert_eq!(renamed("v 0.tar.gz"), "v 0.tar 1.gz");
+        assert_eq!(renamed("README"), "README 1");
+        assert_eq!(renamed(".env"), ".env 1.env");
         assert!(valid_name("a:b.txt").is_err());
         assert!(valid_name("ok (1).pdf").is_ok());
         assert!(guid("0fb7e6b8-1b9f-4c3e-9b39-6a0bc1f7c111").is_ok());

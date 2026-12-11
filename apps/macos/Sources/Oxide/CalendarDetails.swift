@@ -9,6 +9,8 @@ struct CalendarEventDetails: View {
     @Binding var wholeSeries: Bool
     /// "cancel" or "delete", confirmed by the calendar screen.
     @Binding var destructive: String?
+    /// Sent with an answer or a cancellation.
+    @Binding var note: String
     let join: (CalendarEventView) -> Void
     private var model: CalendarView? { store.calendar }
     private var locked: Bool { model?.busy == true || model?.uncertain == true }
@@ -37,6 +39,9 @@ struct CalendarEventDetails: View {
                     SegmentedPicker(selection: $wholeSeries, options: [false, true]) {
                         $0 ? L("ui.calendar_screen.the_whole_series") : L("ui.calendar_screen.this_event")
                     }
+                }
+                if event.canRespond || event.canCancel {
+                    TextField(L("ui.calendar_screen.message_optional"), text: $note, axis: .vertical).lineLimit(1...4).disabled(locked)
                 }
                 if !event.response.isEmpty { Text(L("ui.calendar_screen.your_response", ["response": responseLabel(event.response)])).font(.figtree(12)) }
                 if event.canRespond {
@@ -82,7 +87,7 @@ struct CalendarEventDetails: View {
     }
     /// The current answer is the filled one.
     private func responseButton(_ title: String, systemImage: String, value: String, current: Bool) -> some View {
-        Button { send(.respond(response: value, series: wholeSeries)) } label: {
+        Button { send(.respond(response: value, series: wholeSeries, message: note)); note = "" } label: {
             Label(title, systemImage: systemImage)
                 .font(.figtree(12, current ? .semibold : .regular))
                 .lineLimit(1)

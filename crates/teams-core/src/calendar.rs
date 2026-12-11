@@ -130,12 +130,16 @@ pub enum CalendarAction {
     Delete {
         series: bool,
     },
+    /// `message`: the note sent to the attendees.
     Cancel {
         series: bool,
+        message: String,
     },
+    /// `message`: the note sent to the organizer.
     Respond {
         response: String,
         series: bool,
+        message: String,
     },
     SearchPeople {
         query: String,
@@ -479,6 +483,32 @@ fn recurrence_text(r: &Recurrence) -> String {
         None => text,
     }
 }
+/// Start of the join block Teams appends to a meeting's HTML body (`_meetingBlob`).
+const MEETING_BLOB: &str = "<div id=\"meeting-blob\"";
+/// An HTML body split into the part the user edits and the Teams join block, kept as is.
+fn split_meeting_blob(e: &Event) -> Option<(&str, &str)> {
+    if !e.body_content_type.eq_ignore_ascii_case("HTML") {
+        return None;
+    }
+    let start = e.body_content.find(MEETING_BLOB)?;
+    Some(e.body_content.split_at(start))
+}
+/// `getBodyContentTobeUpdated`: the edited text, escaped, then the event's join block.
+fn body_with_meeting_blob(e: &Event, text: &str) -> Option<String> {
+    let (_, blob) = split_meeting_blob(e)?;
+    let blob = blob.trim_end();
+    let blob = blob.strip_suffix("</html>").unwrap_or(blob).trim_end();
+    let blob = blob.strip_suffix("</body>").unwrap_or(blob);
+    Some(format!("{}<br><br><br>{blob}", escape(text)))
+}
+/// The form of the editor: the join block stays out of the editable description.
+fn edit_draft(e: &Event) -> CalendarDraft {
+    let mut form = draft(e);
+    if let Some((text, _)) = split_meeting_blob(e) {
+        form.description = html::to_text(text);
+    }
+    form
+}
 fn draft(e: &Event) -> CalendarDraft {
     let description = if e.body_content_type.eq_ignore_ascii_case("HTML") {
         html::to_text(&e.body_content)
@@ -516,15 +546,13 @@ fn draft(e: &Event) -> CalendarDraft {
             .unwrap_or_default(),
     }
 }
+/// `skypeTeamsMeetingUrl || joinOnlineMeetingUrl`, as the web's join button.
 fn join_url(e: &Event) -> &str {
-    if e.join_online_meeting_url.is_empty() {
-        e.extra
-            .get("skypeTeamsMeetingUrl")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-    } else {
-        &e.join_online_meeting_url
-    }
+    e.extra
+        .get("skypeTeamsMeetingUrl")
+        .and_then(serde_json::Value::as_str)
+        .filter(|url| !url.is_empty())
+        .unwrap_or(&e.join_online_meeting_url)
 }
 fn event_view(e: &Event) -> CalendarEventView {
     CalendarEventView {
@@ -623,7 +651,7 @@ impl CalendarState {
                 self.view.loading_detail = false;
                 match result {
                     Ok(master) if master.is_organizer && !master.is_cancelled => {
-                        self.view.draft = Some(draft(&master));
+                        self.view.draft = Some(edit_draft(&master));
                         self.editing = Some(*master);
                         self.view.editing = true;
                         self.view.editing_occurrence = false;
@@ -790,7 +818,7 @@ impl CalendarState {
                         }
                         if let Some(e) = self.selected.as_ref().filter(|e| event_view(e).can_edit) {
                             self.editing = Some(e.clone());
-                            self.view.draft = Some(draft(e));
+                            self.view.draft = Some(edit_draft(e));
                             self.view.editing = true;
                             self.view.editing_occurrence = e.is_occurrence();
                             self.view.error = None;
@@ -864,6 +892,9 @@ impl CalendarState {
                                 event.my_response_type = "Organizer".into();
                                 event.organizer_name = ctx.display_name.to_owned();
                                 event.organizer_address = ctx.account_email.to_owned();
+                                // The web's form shows an all-day event as free.
+                                let show_as = if d.all_day { "Free" } else { "Busy" };
+                                event.extra.insert("showAs".into(), show_as.into());
                             }
                             event.subject = d.subject;
                             event.start_time = d.start;
@@ -875,10 +906,15 @@ impl CalendarState {
                             if self
                                 .editing
                                 .as_ref()
-                                .is_none_or(|old| draft(old).description != d.description)
+                                .is_none_or(|old| edit_draft(old).description != d.description)
                             {
-                                event.body_content = d.description;
-                                event.body_content_type = "Text".into();
+                                match body_with_meeting_blob(&event, &d.description) {
+                                    Some(html) => event.body_content = html,
+                                    None => {
+                                        event.body_content = d.description;
+                                        event.body_content_type = "Text".into();
+                                    }
+                                }
                             }
                             let retained: Vec<_> = event
                                 .attendees
@@ -940,7 +976,7 @@ impl CalendarState {
                         // The series is addressed by its master's id.
                         let series = match &mutation {
                             CalendarAction::Delete { series }
-                            | CalendarAction::Cancel { series }
+                            | CalendarAction::Cancel { series, .. }
                             | CalendarAction::Respond { series, .. } => *series,
                             _ => false,
                         };
@@ -970,12 +1006,12 @@ impl CalendarState {
                                     }
                                     CalendarAction::Save => client.update(&event).await,
                                     CalendarAction::Delete { .. } => client.delete(&target).await,
-                                    CalendarAction::Cancel { .. } => {
+                                    CalendarAction::Cancel { message, .. } => {
                                         let mut event = event;
                                         event.object_id = target;
-                                        client.cancel(&event).await
+                                        client.cancel(&event, &message).await
                                     }
-                                    _ => {
+                                    CalendarAction::Respond { message, .. } => {
                                         let response = response.unwrap();
                                         // An exception is answered silently first, then the series, unless it is declined.
                                         if series
@@ -984,12 +1020,13 @@ impl CalendarState {
                                             && target != event.object_id
                                         {
                                             client
-                                                .respond_with(&event.object_id, response, false)
+                                                .respond_with(&event.object_id, response, false, "")
                                                 .await
                                                 .map_err(|e| (e.to_string(), e.uncertain()))?;
                                         }
-                                        client.respond(&target, response).await
+                                        client.respond(&target, response, &message).await
                                     }
+                                    _ => unreachable!("only mutations reach here"),
                                 };
                                 result.map_err(|e| (e.to_string(), e.uncertain()))
                             },
@@ -1187,9 +1224,12 @@ mod tests {
         let mut app = app();
         app.calendar.selected = Some(event(false, false));
         assert!(
-            app.update_calendar(CalendarMsg::Action(CalendarAction::Cancel { series: false }))
-                .0
-                .is_empty()
+            app.update_calendar(CalendarMsg::Action(CalendarAction::Cancel {
+                series: false,
+                message: String::new()
+            }))
+            .0
+            .is_empty()
         );
         let _ = app.update_calendar(CalendarMsg::Action(CalendarAction::Edit { series: false }));
         assert!(app.calendar.view.draft.is_none());
@@ -1203,6 +1243,7 @@ mod tests {
             app.update_calendar(CalendarMsg::Action(CalendarAction::Respond {
                 response: "Accept".into(),
                 series: false,
+                message: String::new(),
             }))
             .0
             .is_empty()
@@ -1257,7 +1298,10 @@ mod tests {
             id: id.clone(),
         }));
         run(&mut app, task).await;
-        let task = app.update_calendar(CalendarMsg::Action(CalendarAction::Cancel { series: false }));
+        let task = app.update_calendar(CalendarMsg::Action(CalendarAction::Cancel {
+            series: false,
+            message: String::new(),
+        }));
         run(&mut app, task).await;
         assert!(
             app.calendar
@@ -1274,6 +1318,7 @@ mod tests {
         let task = app.update_calendar(CalendarMsg::Action(CalendarAction::Respond {
             response: "Accept".into(),
             series: false,
+            message: String::new(),
         }));
         run(&mut app, task).await;
         assert_eq!(
@@ -1306,5 +1351,20 @@ mod tests {
         assert_eq!(draft(&e).description, "Bonjour Alice");
         assert!(event_view(&e).can_delete);
         assert!(!event_view(&e).can_cancel);
+    }
+    #[test]
+    fn edited_description_keeps_the_teams_join_block() {
+        let mut e = event(true, false);
+        e.body_content_type = "HTML".into();
+        e.body_content = "<html><body><p>Ordre du jour</p><br><br><br><div id=\"meeting-blob\"><a href=\"https://teams/join\">Rejoindre</a></div></body></html>".into();
+        assert_eq!(edit_draft(&e).description, "Ordre du jour");
+        assert_eq!(
+            body_with_meeting_blob(&e, "Points <1>\nSuite").as_deref(),
+            Some(
+                "Points &lt;1&gt;<br>Suite<br><br><br><div id=\"meeting-blob\"><a href=\"https://teams/join\">Rejoindre</a></div>"
+            )
+        );
+        e.body_content = "<p>Sans bloc</p>".into();
+        assert_eq!(body_with_meeting_blob(&e, "x"), None);
     }
 }

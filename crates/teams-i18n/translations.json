@@ -2479,6 +2479,10 @@
     "fr": "Réunion annulée",
     "en": "Meeting canceled"
   },
+  "ui.calendar_screen.message_optional": {
+    "fr": "Message (facultatif)",
+    "en": "Message (optional)"
+  },
   "ui.calendar_screen.month": {
     "fr": "Mois",
     "en": "Month"

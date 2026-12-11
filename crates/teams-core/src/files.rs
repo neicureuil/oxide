@@ -4,8 +4,8 @@ use crate::attachments::Attachment;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use teams_files::{
-    Destination, DriveEntry, FileReference, FilesClient, PersonalSite, ServiceName, Shared,
-    SharedFile, SharedLink, UploadedFile,
+    Destination, DriveEntry, FileReference, FilesClient, Invitee, PersonalSite, ServiceName,
+    Shared, SharedFile, SharedLink, UploadedFile,
 };
 use teams_i18n::{t, tf, tp};
 
@@ -1184,17 +1184,22 @@ impl App {
             return None;
         }
         let client = self.files_client()?;
-        let recipients: Vec<String> = match selection {
+        let members: Vec<Invitee> = match selection {
             Selection::Chat(id) => self
                 .chat_members(id)
-                .map(|members| {
-                    members
-                        .iter()
-                        .filter(|m| !m.id.eq_ignore_ascii_case(&self.me))
-                        .filter_map(|m| m.id.strip_prefix("8:orgid:").map(str::to_owned))
-                        .collect()
+                .unwrap_or_default()
+                .iter()
+                .filter(|m| !m.id.eq_ignore_ascii_case(&self.me))
+                .map(|m| {
+                    let profile = self.profiles.get(&m.id);
+                    Invitee {
+                        object_id: m.id.strip_prefix("8:orgid:").map(str::to_owned),
+                        email: profile.map(|p| p.email.clone()).unwrap_or_default(),
+                        federated: profile.is_some_and(|p| p.federated),
+                        guest: profile.is_some_and(|p| p.guest),
+                    }
                 })
-                .unwrap_or_default(),
+                .collect(),
             Selection::Channel { .. } => vec![],
         };
         let service = if selection.is_channel() {
@@ -1205,6 +1210,7 @@ impl App {
         Some(async move {
             let mut references = vec![];
             for file in files {
+                let recipients = teams_files::recipients(&members, &file.name);
                 let shared = if service == ServiceName::P2p && !recipients.is_empty() {
                     let site = teams_files::site_root(&file.site_url).map_err(|e| e.to_string())?;
                     client

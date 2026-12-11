@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use teams_auth::{AuthError, Authenticator, CallingContext, Service};
 use teams_files::{
-    CHUNK_SIZE, Destination, DriveEntry, Error, FilesClient, SpoError, share_id,
+    CHUNK_SIZE, Destination, DriveEntry, Error, FilesClient, Recipient, SpoError, share_id,
 };
 use url::Url;
 use wiremock::matchers::{body_json, body_string, header, headers, method, path, query_param};
@@ -133,7 +133,7 @@ async fn small_chat_files_use_one_quick_upload_put() {
 async fn chunked_upload_creates_the_folder_renames_and_sends_ten_megabyte_chunks() {
     let server = MockServer::start().await;
     let folder = "/sites/t/Shared Documents/General";
-    // First stub: folder missing, then a name conflict, then success under "r 2.bin".
+    // First stub: folder missing, then a name conflict, then success under "r 1.bin".
     Mock::given(method("POST"))
         .and(path("/sites/t/_api/web/GetFolderByServerRelativeUrl(@v)/Files/addStub(@fn)"))
         .and(query_param("@fn", "'r.bin'"))
@@ -158,9 +158,9 @@ async fn chunked_upload_creates_the_folder_renames_and_sends_ten_megabyte_chunks
     Mock::given(method("POST"))
         .and(path("/sites/t/_api/web/GetFolderByServerRelativeUrl(@v)/Files/addStub(@fn)"))
         .and(query_param("@v", format!("'{folder}'")))
-        .and(query_param("@fn", "'r 2.bin'"))
+        .and(query_param("@fn", "'r 1.bin'"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "UniqueId": GUID, "ServerRelativeUrl": format!("{folder}/r 2.bin")
+            "UniqueId": GUID, "ServerRelativeUrl": format!("{folder}/r 1.bin")
         })))
         .expect(1)
         .mount(&server)
@@ -170,7 +170,7 @@ async fn chunked_upload_creates_the_folder_renames_and_sends_ten_megabyte_chunks
     let seen = lengths.clone();
     Mock::given(method("POST"))
         .and(wiremock::matchers::path_regex(r"^/sites/t/_api/web/GetFileById\('0fb7e6b8-1b9f-4c3e-9b39-6a0bc1f7c111'\)/(Start|Continue)Upload\(uploadId=guid'[0-9a-f-]{36}'(,fileOffset=\d+)?\)$"))
-        .and(query_param("@file", "'r 2.bin'"))
+        .and(query_param("@file", "'r 1.bin'"))
         .respond_with(move |request: &Request| {
             let mut seen = seen.lock().unwrap();
             let offset: usize = seen.iter().sum();
@@ -205,10 +205,10 @@ async fn chunked_upload_creates_the_folder_renames_and_sends_ten_megabyte_chunks
         .await
         .unwrap();
     assert_eq!(*lengths.lock().unwrap(), [CHUNK_SIZE as usize, 2048]);
-    assert_eq!(uploaded.name, "r 2.bin");
+    assert_eq!(uploaded.name, "r 1.bin");
     assert_eq!(
         uploaded.object_url,
-        format!("{}/sites/t/Shared%20Documents/General/r%202.bin", server.uri())
+        format!("{}/sites/t/Shared%20Documents/General/r%201.bin", server.uri())
     );
 }
 
@@ -272,7 +272,7 @@ async fn invite_grants_members_by_object_id_and_reads_the_link() {
         .mount(&server)
         .await;
     let shared = client(&server)
-        .invite(&site(&server), Some(GUID), "", &["oid-b".into()])
+        .invite(&site(&server), Some(GUID), "", &[Recipient::ObjectId("oid-b".into())])
         .await
         .unwrap();
     assert_eq!(shared.share_id.as_deref(), Some("perm"));

@@ -655,6 +655,7 @@ fn event_details(
                         action: CalendarAction::Respond {
                             response: response.to_owned(),
                             series: false,
+                            message: String::new(),
                         },
                     });
                     this.close_popup(cx);

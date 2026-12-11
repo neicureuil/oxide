@@ -294,7 +294,7 @@ private struct MeetingDetailPane: View {
     }
 
     private func respond(_ response: String) {
-        store.send(.calendar(action: .respond(response: response, series: false)))
+        store.send(.calendar(action: .respond(response: response, series: false, message: "")))
     }
 
     static func range(_ event: CalendarEventView) -> String {
