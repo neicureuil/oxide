@@ -12,10 +12,11 @@ use url::Url;
 use crate::Error;
 use crate::http::Http;
 
-const CLASSES: [&str; 5] = [
+const CLASSES: [&str; 6] = [
     "IPM.Note.Microsoft.Voicemail.UM.CA",
     "IPM.Note.rpmsg.Microsoft.Voicemail.UM.CA",
     "IPM.Note.Microsoft.Voicemail.UM",
+    "IPM.Note.rpmsg.Microsoft.Voicemail.UM",
     "IPM.Note.Microsoft.Exchange.Voice.UM",
     "IPM.Note.Microsoft.Exchange.Voice.UM.CA",
 ];

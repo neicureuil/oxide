@@ -2,13 +2,14 @@
 use super::*;
 use super::me::CallPresence;
 use serde_json::Value;
+use std::time::Instant;
 use teams_calling::client::ConversationClient;
 use teams_calling::microphone::Microphone;
 use teams_calling::payload::{self, Callbacks, Local, Media, Target};
 use teams_calling::session::{
     CallKind, CallSession, Command, EndReason, Input, Op, Phase, RecorderState, Recording, Timer,
 };
-use teams_calling::trap::{self, TrapClient};
+use teams_calling::trap::{self, TrapClient, TrapCredentials};
 use teams_calling::{MeetingLink, sdp};
 use teams_i18n::{t, tf};
 
@@ -251,6 +252,7 @@ pub enum CallAction {
 pub(crate) enum CallMsg {
     Action(CallAction),
     Relays(u64, String, Vec<IceServerView>),
+    TrapReceived(u64, Option<TrapCredentials>),
     EchoChat(u64, String, Result<String, String>),
     Http(u64, String, Op, Result<Value, u16>),
     Timer(u64, String, Timer),
@@ -371,6 +373,9 @@ pub(crate) struct CallState {
     prejoin: Option<Prejoin>,
     error: Option<String>,
     echo_chat: Option<(String, String)>,
+    /// TURN credentials and when they came, fetched ahead of calls and renewed like the web client's.
+    relays: Option<(TrapCredentials, Instant)>,
+    pub(crate) relays_asked: Option<Instant>,
     /// Built once per session, like the calendar client.
     client: std::sync::OnceLock<ConversationClient<AppAuthenticator>>,
 }
@@ -380,6 +385,32 @@ struct Prejoin {
     kind: CallKind,
     title: String,
     watch: Option<CallSession>,
+}
+
+/// TURN credentials, `None` when TRAP fails.
+async fn trap_credentials(client: Client) -> Option<TrapCredentials> {
+    match TrapClient::new(client.authenticator()).credentials().await {
+        Ok(credentials) => {
+            teams_calling::diagnostics::record("TRAP credentials received");
+            Some(credentials)
+        }
+        Err(e) => {
+            teams_calling::diagnostics::record(&format!("TRAP failed: {e}"));
+            None
+        }
+    }
+}
+
+/// ICE servers of `credentials`; without them, STUN may still work outside corporate networks.
+fn relay_views(credentials: Option<&TrapCredentials>) -> Vec<IceServerView> {
+    trap::ice_servers(credentials, trap::DEFAULT_RELAY)
+        .into_iter()
+        .map(|s| IceServerView {
+            urls: s.urls,
+            username: s.username,
+            credential: s.credential,
+        })
+        .collect()
 }
 
 /// A session's request or timer, answered as `CallMsg::Http` or `CallMsg::Timer`.
@@ -751,34 +782,37 @@ impl App {
         self.fetch_relays(client, id)
     }
 
-    /// TURN credentials for a call, then `CallMsg::Relays`.
+    /// TURN credentials for a call, the renewed ones when still valid, then `CallMsg::Relays`.
     fn fetch_relays(&self, client: Client, id: String) -> Task<Msg> {
         let g = self.generation;
-        let trap = TrapClient::new(client.authenticator());
+        if let Some((credentials, at)) = &self.call.relays
+            && at.elapsed().as_secs() < credentials.expires
+        {
+            let servers = relay_views(Some(credentials));
+            return Task::done(Msg::Call(CallMsg::Relays(g, id, servers)));
+        }
         Task::perform(
-            async move {
-                // Without TURN credentials, STUN may still work outside corporate networks.
-                let credentials = match trap.credentials().await {
-                    Ok(c) => {
-                        teams_calling::diagnostics::record("TRAP credentials received");
-                        Some(c)
-                    }
-                    Err(e) => {
-                        teams_calling::diagnostics::record(&format!("TRAP failed: {e}"));
-                        None
-                    }
-                };
-                trap::ice_servers(credentials.as_ref(), trap::DEFAULT_RELAY)
-                    .into_iter()
-                    .map(|s| IceServerView {
-                        urls: s.urls,
-                        username: s.username,
-                        credential: s.credential,
-                    })
-                    .collect()
-            },
+            async move { relay_views(trap_credentials(client).await.as_ref()) },
             move |servers| Msg::Call(CallMsg::Relays(g, id, servers)),
         )
+    }
+
+    /// `refreshRelaysFromConfig`: credentials fetched once signed in, then again before they get old.
+    pub(crate) fn renew_relays(&mut self) -> Task<Msg> {
+        let Some(client) = self.client.clone() else {
+            return Task::none();
+        };
+        let due = self.call.relays.as_ref().is_none_or(|(c, at)| at.elapsed() >= c.refresh_after());
+        // A failed request is tried again a minute later rather than on every tick.
+        let asked = self.call.relays_asked.is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+        if !due || asked {
+            return Task::none();
+        }
+        self.call.relays_asked = Some(Instant::now());
+        let g = self.generation;
+        Task::perform(trap_credentials(client), move |credentials| {
+            Msg::Call(CallMsg::TrapReceived(g, credentials))
+        })
     }
 
     fn local(&self) -> Local {
@@ -1096,6 +1130,15 @@ impl App {
                         })
                     }
                 }
+            }
+            CallMsg::TrapReceived(g, credentials) => {
+                if g == self.generation
+                    && let Some(credentials) = credentials
+                {
+                    self.call.relays = Some((credentials, Instant::now()));
+                    self.call.relays_asked = None;
+                }
+                Task::none()
             }
             CallMsg::Relays(g, id, servers) => {
                 if !self.is_active(g, &id) {

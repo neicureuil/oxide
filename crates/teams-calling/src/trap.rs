@@ -13,6 +13,9 @@ pub const DEFAULT_RELAY: &str = "default.relay.teams.microsoft.com";
 const UDP_PORT: u16 = 3478;
 const TCP_PORT: u16 = 443;
 const TLS_PORT: u16 = 443;
+/// `Token.earlyRefreshMinutes` and `earlyRefreshPercentage` of the production relay configuration.
+const EARLY_REFRESH_MINUTES: u64 = 9720;
+const EARLY_REFRESH_PERCENTAGE: u64 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrapCredentials {
@@ -50,6 +53,12 @@ impl TrapCredentials {
                 .or_else(|| token.get("expires").and_then(Value::as_u64))
                 .unwrap_or(3600),
         })
+    }
+
+    /// When the web client fetches new credentials: about 19 minutes for the usual 8 hours.
+    pub fn refresh_after(&self) -> std::time::Duration {
+        let early = self.expires.saturating_sub(EARLY_REFRESH_MINUTES * 60);
+        std::time::Duration::from_secs(early.max(self.expires * EARLY_REFRESH_PERCENTAGE / 100))
     }
 }
 
@@ -115,6 +124,7 @@ mod tests {
         .unwrap();
         assert_eq!(new.realm.as_deref(), Some("rtcmedia"));
         assert_eq!(new.expires, 28800);
+        assert_eq!(new.refresh_after().as_secs(), 1152);
         let old = TrapCredentials::parse(&json!({"realm": "r", "username": "u2",
             "password": "p2", "expires": "60"}))
         .unwrap();

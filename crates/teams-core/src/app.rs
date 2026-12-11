@@ -1098,6 +1098,7 @@ impl App {
         Task::batch([
             renewal,
             self.warm_tokens(),
+            self.renew_relays(),
             self.presence_heartbeat(false),
             self.sync_presence(),
             self.refresh_views(foreground),
