@@ -13,7 +13,7 @@ use gpui::{
 use std::time::Duration;
 use teams_core::{
     Action, AvatarShape, GalleryJoin, GalleryTeamView, NewTeamView, NewTeamVisibility,
-    TeamsAdminAction,
+    TeamLabelChoice, TeamsAdminAction,
 };
 
 #[derive(Default)]
@@ -95,6 +95,12 @@ fn creating(this: &Oxide) -> bool {
 fn new_team_policy(this: &Oxide) -> Option<NewTeamView> {
     this.teams_admin.as_ref()?.new_team.clone()
 }
+fn policy_loading(this: &Oxide) -> bool {
+    this.teams_admin
+        .as_ref()
+        .and_then(|a| a.new_team.as_ref())
+        .is_some_and(|p| p.loading)
+}
 
 pub fn open_new_team(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) {
     let (name, description, mut subscriptions) = creation_fields(
@@ -102,10 +108,7 @@ pub fn open_new_team(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxi
         window,
         cx,
         create_team,
-        |this, cx| {
-            this.ui.teams.admin.new_team = None;
-            cx.notify();
-        },
+        close_new_team,
     );
     subscriptions.push(cx.subscribe(
         &name,
@@ -164,8 +167,7 @@ fn create_team(this: &mut Oxide, cx: &mut Context<Oxide>) {
         return;
     };
     let name = form.name.read(cx).text().to_owned();
-    let loading = new_team_policy(this).is_some_and(|p| p.loading);
-    if name.trim().is_empty() || creating(this) || loading {
+    if name.trim().is_empty() || creating(this) || policy_loading(this) {
         return;
     }
     let action = TeamsAdminAction::CreateTeam {
@@ -338,6 +340,8 @@ fn close_with(
 
 fn close_new_team(this: &mut Oxide, cx: &mut Context<Oxide>) {
     this.ui.teams.admin.new_team = None;
+    this.ui.settings.inline_open = None;
+    this.send(admin(TeamsAdminAction::CloseNewTeam));
     cx.notify();
 }
 fn close_new_channel(this: &mut Oxide, cx: &mut Context<Oxide>) {
@@ -348,40 +352,38 @@ fn close_new_channel(this: &mut Oxide, cx: &mut Context<Oxide>) {
 /// `NewTeamSheet`.
 fn new_team(this: &mut Oxide, cx: &mut Context<Oxide>) -> AnyElement {
     let theme = this.theme;
-    let policy = new_team_policy(this);
-    let (allow_private, allow_public) = policy
-        .as_ref()
-        .map_or((true, true), |p| (p.allow_private, p.allow_public));
-    let policy = policy.unwrap_or_default();
+    let policy = new_team_policy(this).unwrap_or_default();
     let Some(form) = &mut this.ui.teams.admin.new_team else {
         return div().into_any_element();
     };
     // A label may forbid the privacy chosen: switch to the other one, as the web client does.
-    if !allow_private && form.visibility == NewTeamVisibility::Private {
+    if policy.public_only && form.visibility == NewTeamVisibility::Private {
         form.visibility = NewTeamVisibility::Public;
     }
-    if !allow_public && form.visibility != NewTeamVisibility::Private {
+    if policy.private_only && form.visibility != NewTeamVisibility::Private {
         form.visibility = NewTeamVisibility::Private;
     }
     let (name, description, visibility) =
         (form.name.clone(), form.description.clone(), form.visibility);
     let choices = [
-        (NewTeamVisibility::Private, "ui.teams_admin.private", allow_private),
-        (NewTeamVisibility::Public, "ui.teams_admin.public", allow_public),
-        (NewTeamVisibility::OrgWide, "ui.teams_admin.org_wide", allow_public),
+        (NewTeamVisibility::Private, "ui.teams_admin.private", !policy.public_only),
+        (NewTeamVisibility::Public, "ui.teams_admin.public", !policy.private_only),
+        (NewTeamVisibility::OrgWide, "ui.teams_admin.org_wide", !policy.private_only),
     ];
     let radios = div()
         .flex()
         .flex_col()
         .gap_2()
         .children(choices.into_iter().map(|(value, key, allowed)| {
-            widgets::radio(
-                SharedString::from(format!("new-team-{key}")),
-                visibility == value,
-                tr(key),
-                &theme,
+            widgets::disabled(
+                widgets::radio(
+                    SharedString::from(format!("new-team-{key}")),
+                    visibility == value,
+                    tr(key),
+                    &theme,
+                ),
+                !allowed,
             )
-            .when(!allowed, |r| r.opacity(0.45))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(form) = &mut this.ui.teams.admin.new_team
                     && allowed
@@ -429,10 +431,10 @@ fn new_team(this: &mut Oxide, cx: &mut Context<Oxide>) -> AnyElement {
             &theme,
         ))
         .child(widgets::muted(explanation, 12., &theme))
-        .when(!allow_private, |d| {
+        .when(policy.public_only, |d| {
             d.child(widgets::muted(tr("ui.teams_admin.public_only"), 12., &theme))
         })
-        .when(!allow_public, |d| {
+        .when(policy.private_only, |d| {
             d.child(widgets::muted(tr("ui.teams_admin.private_only"), 12., &theme))
         })
         .children(admin_error(this))
@@ -456,17 +458,20 @@ fn new_team(this: &mut Oxide, cx: &mut Context<Oxide>) -> AnyElement {
 /// `TeamLabelPickers`: the tenant's sensitivity label and sublabel, or its classification.
 fn label_pickers(this: &mut Oxide, policy: &NewTeamView, cx: &mut Context<Oxide>) -> gpui::Div {
     let theme = this.theme;
-    let labels = policy
-        .labels
-        .iter()
-        .map(|choice| {
-            let id = choice.id.clone();
-            Choice::new(choice.name.clone(), choice.id == policy.label, move |this, _, _| {
-                let id = id.clone();
-                this.send(admin(TeamsAdminAction::NewTeamLabel { id }));
-            })
-        })
-        .collect();
+    let choices =
+        |list: &[TeamLabelChoice], selected: &str, action: fn(String) -> TeamsAdminAction| {
+            list.iter()
+                .map(|choice| {
+                    let id = choice.id.clone();
+                    Choice::new(choice.name.clone(), choice.id == selected, move |this, _, _| {
+                        this.send(admin(action(id.clone())));
+                    })
+                })
+                .collect()
+        };
+    let labels = choices(&policy.labels, &policy.label, |id| {
+        TeamsAdminAction::NewTeamLabel { id }
+    });
     let title = if policy.classification {
         tr("ui.teams_admin.classification")
     } else {
@@ -486,17 +491,9 @@ fn label_pickers(this: &mut Oxide, policy: &NewTeamView, cx: &mut Context<Oxide>
         .child(widgets::form_row(title, picker, &theme))
         .children(detail.map(|d| widgets::muted(d, 12., &theme)));
     if !policy.sub_labels.is_empty() {
-        let subs = policy
-            .sub_labels
-            .iter()
-            .map(|choice| {
-                let id = choice.id.clone();
-                Choice::new(choice.name.clone(), choice.id == policy.sub_label, move |this, _, _| {
-                    let id = id.clone();
-                    this.send(admin(TeamsAdminAction::NewTeamSubLabel { id }));
-                })
-            })
-            .collect();
+        let subs = choices(&policy.sub_labels, &policy.sub_label, |id| {
+            TeamsAdminAction::NewTeamSubLabel { id }
+        });
         let picker = controls::dropdown(this, "new-team-sub-label", 400., false, true, subs, cx);
         out = out.child(widgets::form_row(tr("ui.teams_admin.sub_label"), picker, &theme));
     }

@@ -625,7 +625,7 @@ impl App {
     }
     /// The 1:1 chat with this person, for "Conversation" on a missed call.
     fn direct_chat_with(&self, mri: &str) -> Option<String> {
-        let oid = mri.rsplit(':').next().filter(|s| !s.is_empty())?;
+        let oid = Some(oid(mri)).filter(|s| !s.is_empty())?;
         self.chats
             .iter()
             .find(|c| {

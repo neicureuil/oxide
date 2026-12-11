@@ -350,15 +350,24 @@ mod tests {
             visibility,
         })
     }
+    /// A test's hold on the demo's team policy, turned off again when it ends.
+    struct PolicyTurn {
+        _turn: tokio::sync::MutexGuard<'static, ()>,
+    }
+    impl Drop for PolicyTurn {
+        fn drop(&mut self) {
+            *super::team_policy().lock().unwrap() = super::TeamPolicyDemo::default();
+        }
+    }
     /// Tests that create teams share the demo's team policy: one at a time.
-    async fn team_policy_turn(on: bool) -> tokio::sync::MutexGuard<'static, ()> {
+    async fn team_policy_turn(on: bool) -> PolicyTurn {
         static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let turn = TURN.lock().await;
         *super::team_policy().lock().unwrap() = super::TeamPolicyDemo {
             on,
             created: None,
         };
-        turn
+        PolicyTurn { _turn: turn }
     }
     fn new_team(app: &App) -> NewTeamView {
         app.teams_admin_view().new_team.expect("dialog")
@@ -443,16 +452,11 @@ mod tests {
         assert_eq!(gallery.teams.len(), 3);
         // Without a tenant policy the dialog has nothing more to show.
         send(&mut app, admin(TeamsAdminAction::OpenNewTeam)).await;
-        let new_team = app.teams_admin_view().new_team;
-        let plain = NewTeamView {
-            allow_private: true,
-            allow_public: true,
-            ..NewTeamView::default()
-        };
-        assert_eq!(new_team, Some(plain));
+        assert_eq!(app.teams_admin_view().new_team, Some(NewTeamView::default()));
         send(&mut app, create("Lancement", NewTeamVisibility::Private)).await;
         let view = app.teams_admin_view();
         assert_eq!((view.created, view.error), (1, None));
+        assert_eq!(view.new_team, None, "the dialog is done");
         let body = created_body();
         assert_eq!(body["displayNamePrefix"], "");
         assert_eq!(body["sensitivityLabelId"], serde_json::Value::Null);
@@ -524,7 +528,7 @@ mod tests {
         let subs: Vec<_> = view.sub_labels.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(subs, ["l-conf-rh", "l-conf-all"]);
         assert_eq!(view.sub_label, "l-conf-rh");
-        assert!(view.allow_private && !view.allow_public);
+        assert!(view.private_only && !view.public_only);
         send(&mut app, create("Ventes", NewTeamVisibility::Public)).await;
         assert_eq!(app.teams_admin_view().created, 0, "the label wants a private team");
 
@@ -539,6 +543,10 @@ mod tests {
         assert_eq!(body["sensitivityLabelId"], "l-conf-rh");
         assert_eq!(body["validationRequired"], true);
         assert!(body.get("classification").is_none());
+
+        send(&mut app, admin(TeamsAdminAction::OpenNewTeam)).await;
+        send(&mut app, admin(TeamsAdminAction::CloseNewTeam)).await;
+        assert_eq!(app.teams_admin_view().new_team, None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -1704,6 +1704,14 @@
     "fr": "Visibilité non enregistrée : {error}",
     "en": "Visibility not saved: {error}"
   },
+  "core.teams_admin.blocked_word": {
+    "fr": "Le nom ne peut pas contenir {word}.",
+    "en": "The name can't contain {word}."
+  },
+  "core.teams_admin.blocked_words": {
+    "fr": "Le nom contient un mot qui ne peut pas être utilisé.",
+    "en": "The name contains a word that can't be used."
+  },
   "core.teams_admin.channel_created": {
     "fr": "Canal créé.",
     "en": "Channel created."
@@ -1719,14 +1727,6 @@
   "core.teams_admin.channel_name_taken": {
     "fr": "Un canal de cette équipe porte déjà ce nom.",
     "en": "A channel of this team already has this name."
-  },
-  "core.teams_admin.blocked_word": {
-    "fr": "Le nom ne peut pas contenir {word}.",
-    "en": "The name can't contain {word}."
-  },
-  "core.teams_admin.blocked_words": {
-    "fr": "Le nom contient un mot qui ne peut pas être utilisé.",
-    "en": "The name contains a word that can't be used."
   },
   "core.teams_admin.code_failed": {
     "fr": "Ce code ne permet pas de rejoindre une équipe : {error}",
@@ -1772,13 +1772,13 @@
     "fr": "Impossible de quitter l’équipe : {error}",
     "en": "Couldn't leave the team: {error}"
   },
-  "core.teams_admin.missing_prefix_suffix": {
-    "fr": "Le préfixe ou le suffixe de l’équipe n’est pas correct, veuillez réessayer.",
-    "en": "The team prefix or suffix is incorrect, please try again."
-  },
   "core.teams_admin.left": {
     "fr": "Vous avez quitté l’équipe.",
     "en": "You left the team."
+  },
+  "core.teams_admin.missing_prefix_suffix": {
+    "fr": "Le préfixe ou le suffixe de l’équipe n’est pas correct, veuillez réessayer.",
+    "en": "The team prefix or suffix is incorrect, please try again."
   },
   "core.teams_admin.name_required": {
     "fr": "Indiquez un nom.",
@@ -1800,20 +1800,20 @@
     "fr": "Aucun",
     "en": "None"
   },
-  "core.teams_admin.no_url_in_name": {
-    "fr": "Les liens ne sont pas autorisés dans le nom de l’équipe",
-    "en": "Links are not allowed in the team name"
-  },
   "core.teams_admin.no_url_in_description": {
-    "fr": "Les liens ne sont pas autorisés dans la description de l’équipe",
-    "en": "Links are not allowed in the team description"
+    "fr": "Les liens ne sont pas autorisés dans la description de l’équipe.",
+    "en": "Links are not allowed in the team description."
+  },
+  "core.teams_admin.no_url_in_name": {
+    "fr": "Les liens ne sont pas autorisés dans le nom de l’équipe.",
+    "en": "Links are not allowed in the team name."
   },
   "core.teams_admin.private_not_allowed": {
-    "fr": "Le critère de diffusion sélectionné n'autorise pas la création d'équipes privées.",
+    "fr": "Le critère de diffusion sélectionné n’autorise pas la création d’équipes privées.",
     "en": "Selected sensitivity does not allow creation of private teams."
   },
   "core.teams_admin.public_not_allowed": {
-    "fr": "Le critère de diffusion sélectionné n'autorise pas la création d'équipes publiques.",
+    "fr": "Le critère de diffusion sélectionné n’autorise pas la création d’équipes publiques.",
     "en": "Selected sensitivity does not allow creation of public teams."
   },
   "core.teams_admin.team_created": {
@@ -5937,7 +5937,7 @@
     "en": "More teams"
   },
   "ui.teams_admin.naming_policy": {
-    "fr": "Votre organisation a défini des stratégies de noms. Le nom de votre équipe aura l'apparence suivante.",
+    "fr": "Votre organisation a défini des stratégies de noms. Le nom de votre équipe aura l’apparence suivante.",
     "en": "Your org has some naming policies. Here's how your team name will look."
   },
   "ui.teams_admin.new_channel_in": {
@@ -5981,7 +5981,7 @@
     "en": "Only owners can add members."
   },
   "ui.teams_admin.private_only": {
-    "fr": "Teams présentant ce niveau de confidentialité doivent être privées.",
+    "fr": "Les équipes présentant ce niveau de confidentialité doivent être privées.",
     "en": "Teams with this sensitivity must be private."
   },
   "ui.teams_admin.public": {

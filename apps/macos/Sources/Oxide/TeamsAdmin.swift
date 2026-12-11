@@ -17,7 +17,13 @@ struct TeamsAddMenu: View {
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .help(L("ui.teams_admin.join_or_create"))
         .accessibilityLabel(L("ui.teams_admin.join_or_create"))
-        .sheet(isPresented: $creating) { NewTeamSheet() }
+        .sheet(isPresented: Binding(
+            get: { creating },
+            set: {
+                creating = $0
+                if !$0 { store.send(.teamsAdmin(action: .closeNewTeam)) }
+            }
+        )) { NewTeamSheet() }
         .sheet(isPresented: Binding(
             get: { store.teamsAdmin?.gallery != nil },
             set: { if !$0 { store.send(.teamsAdmin(action: .closeGallery)) } }
@@ -92,8 +98,8 @@ struct NewTeamSheet: View {
     @State private var visibility = NewTeamVisibility.private
     var body: some View {
         let policy = store.teamsAdmin?.newTeam
-        let allowPrivate = policy?.allowPrivate ?? true
-        let allowPublic = policy?.allowPublic ?? true
+        let publicOnly = policy?.publicOnly == true
+        let privateOnly = policy?.privateOnly == true
         VStack(alignment: .leading, spacing: 14) {
             Text(L("ui.teams_admin.create_team")).font(.figtree(17, .semibold))
             TextField(L("ui.teams_admin.team_name"), text: $name).textFieldStyle(.roundedBorder)
@@ -111,16 +117,16 @@ struct NewTeamSheet: View {
                 .textFieldStyle(.roundedBorder).lineLimit(3...5)
             if let policy, !policy.labels.isEmpty { TeamLabelPickers(policy: policy) }
             Picker(L("ui.teams_admin.privacy"), selection: $visibility) {
-                Text(L("ui.teams_admin.private")).tag(NewTeamVisibility.private).disabled(!allowPrivate)
-                Text(L("ui.teams_admin.public")).tag(NewTeamVisibility.public).disabled(!allowPublic)
-                Text(L("ui.teams_admin.org_wide")).tag(NewTeamVisibility.orgWide).disabled(!allowPublic)
+                Text(L("ui.teams_admin.private")).tag(NewTeamVisibility.private).disabled(publicOnly)
+                Text(L("ui.teams_admin.public")).tag(NewTeamVisibility.public).disabled(privateOnly)
+                Text(L("ui.teams_admin.org_wide")).tag(NewTeamVisibility.orgWide).disabled(privateOnly)
             }
             .pickerStyle(.radioGroup)
             Muted(visibility == .private ? L("ui.teams_admin.private_explanation")
                   : visibility == .public ? L("ui.teams_admin.public_explanation")
                   : L("ui.teams_admin.org_wide_explanation"), size: 12)
-            if !allowPrivate { Muted(L("ui.teams_admin.public_only"), size: 12) }
-            if !allowPublic { Muted(L("ui.teams_admin.private_only"), size: 12) }
+            if publicOnly { Muted(L("ui.teams_admin.public_only"), size: 12) }
+            if privateOnly { Muted(L("ui.teams_admin.private_only"), size: 12) }
             AdminError()
             CreateButtons(name: name, waiting: policy?.loading == true) {
                 store.send(.teamsAdmin(action: .createTeam(name: name, description: description, visibility: visibility)))
@@ -131,9 +137,9 @@ struct NewTeamSheet: View {
         .modifier(CloseOnCreated())
         .onAppear { store.send(.teamsAdmin(action: .openNewTeam)) }
         // A label may forbid the privacy chosen: switch to the other one, as the web client does.
-        .onChange(of: [allowPrivate, allowPublic]) {
-            if !allowPrivate && visibility == .private { visibility = .public }
-            if !allowPublic && visibility != .private { visibility = .private }
+        .onChange(of: [publicOnly, privateOnly]) {
+            if publicOnly && visibility == .private { visibility = .public }
+            if privateOnly && visibility != .private { visibility = .private }
         }
     }
 }

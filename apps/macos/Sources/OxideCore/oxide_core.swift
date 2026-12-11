@@ -6866,8 +6866,14 @@ public struct NewTeamView: Equatable, Hashable {
     public var label: String
     public var subLabels: [TeamLabelChoice]
     public var subLabel: String
-    public var allowPrivate: Bool
-    public var allowPublic: Bool
+    /**
+     * The chosen label forbids private teams.
+     */
+    public var publicOnly: Bool
+    /**
+     * The chosen label forbids public and org-wide teams.
+     */
+    public var privateOnly: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6880,7 +6886,13 @@ public struct NewTeamView: Equatable, Hashable {
          */preview: String?, nameError: String?, 
         /**
          * Sensitivity labels, or the classifications when `classification`.
-         */labels: [TeamLabelChoice], classification: Bool, label: String, subLabels: [TeamLabelChoice], subLabel: String, allowPrivate: Bool, allowPublic: Bool) {
+         */labels: [TeamLabelChoice], classification: Bool, label: String, subLabels: [TeamLabelChoice], subLabel: String, 
+        /**
+         * The chosen label forbids private teams.
+         */publicOnly: Bool, 
+        /**
+         * The chosen label forbids public and org-wide teams.
+         */privateOnly: Bool) {
         self.loading = loading
         self.preview = preview
         self.nameError = nameError
@@ -6889,8 +6901,8 @@ public struct NewTeamView: Equatable, Hashable {
         self.label = label
         self.subLabels = subLabels
         self.subLabel = subLabel
-        self.allowPrivate = allowPrivate
-        self.allowPublic = allowPublic
+        self.publicOnly = publicOnly
+        self.privateOnly = privateOnly
     }
 
     
@@ -6917,8 +6929,8 @@ public struct FfiConverterTypeNewTeamView: FfiConverterRustBuffer {
                 label: FfiConverterString.read(from: &buf), 
                 subLabels: FfiConverterSequenceTypeTeamLabelChoice.read(from: &buf), 
                 subLabel: FfiConverterString.read(from: &buf), 
-                allowPrivate: FfiConverterBool.read(from: &buf), 
-                allowPublic: FfiConverterBool.read(from: &buf)
+                publicOnly: FfiConverterBool.read(from: &buf), 
+                privateOnly: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -6931,8 +6943,8 @@ public struct FfiConverterTypeNewTeamView: FfiConverterRustBuffer {
         FfiConverterString.write(value.label, into: &buf)
         FfiConverterSequenceTypeTeamLabelChoice.write(value.subLabels, into: &buf)
         FfiConverterString.write(value.subLabel, into: &buf)
-        FfiConverterBool.write(value.allowPrivate, into: &buf)
-        FfiConverterBool.write(value.allowPublic, into: &buf)
+        FfiConverterBool.write(value.publicOnly, into: &buf)
+        FfiConverterBool.write(value.privateOnly, into: &buf)
     }
 }
 
@@ -17535,6 +17547,7 @@ public enum TeamsAdminAction: Equatable, Hashable {
      * The "Create a team" dialog opens: reads the tenant's naming policy and labels.
      */
     case openNewTeam
+    case closeNewTeam
     case newTeamName(name: String
     )
     /**
@@ -17593,32 +17606,34 @@ public struct FfiConverterTypeTeamsAdminAction: FfiConverterRustBuffer {
         
         case 7: return .openNewTeam
         
-        case 8: return .newTeamName(name: try FfiConverterString.read(from: &buf)
+        case 8: return .closeNewTeam
+        
+        case 9: return .newTeamName(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 9: return .newTeamLabel(id: try FfiConverterString.read(from: &buf)
+        case 10: return .newTeamLabel(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 10: return .newTeamSubLabel(id: try FfiConverterString.read(from: &buf)
+        case 11: return .newTeamSubLabel(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 11: return .createTeam(name: try FfiConverterString.read(from: &buf), description: try FfiConverterString.read(from: &buf), visibility: try FfiConverterTypeNewTeamVisibility.read(from: &buf)
+        case 12: return .createTeam(name: try FfiConverterString.read(from: &buf), description: try FfiConverterString.read(from: &buf), visibility: try FfiConverterTypeNewTeamVisibility.read(from: &buf)
         )
         
-        case 12: return .createChannel(teamId: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf), description: try FfiConverterString.read(from: &buf), private: try FfiConverterBool.read(from: &buf), showForEveryone: try FfiConverterBool.read(from: &buf)
+        case 13: return .createChannel(teamId: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf), description: try FfiConverterString.read(from: &buf), private: try FfiConverterBool.read(from: &buf), showForEveryone: try FfiConverterBool.read(from: &buf)
         )
         
-        case 13: return .leaveTeam(teamId: try FfiConverterString.read(from: &buf)
+        case 14: return .leaveTeam(teamId: try FfiConverterString.read(from: &buf)
         )
         
-        case 14: return .showJoinCode(teamId: try FfiConverterString.read(from: &buf)
+        case 15: return .showJoinCode(teamId: try FfiConverterString.read(from: &buf)
         )
         
-        case 15: return .resetJoinCode
+        case 16: return .resetJoinCode
         
-        case 16: return .closeJoinCode
+        case 17: return .closeJoinCode
         
-        case 17: return .dismissError
+        case 18: return .dismissError
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -17659,30 +17674,34 @@ public struct FfiConverterTypeTeamsAdminAction: FfiConverterRustBuffer {
             writeInt(&buf, Int32(7))
         
         
-        case let .newTeamName(name):
+        case .closeNewTeam:
             writeInt(&buf, Int32(8))
+        
+        
+        case let .newTeamName(name):
+            writeInt(&buf, Int32(9))
             FfiConverterString.write(name, into: &buf)
             
         
         case let .newTeamLabel(id):
-            writeInt(&buf, Int32(9))
-            FfiConverterString.write(id, into: &buf)
-            
-        
-        case let .newTeamSubLabel(id):
             writeInt(&buf, Int32(10))
             FfiConverterString.write(id, into: &buf)
             
         
-        case let .createTeam(name,description,visibility):
+        case let .newTeamSubLabel(id):
             writeInt(&buf, Int32(11))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .createTeam(name,description,visibility):
+            writeInt(&buf, Int32(12))
             FfiConverterString.write(name, into: &buf)
             FfiConverterString.write(description, into: &buf)
             FfiConverterTypeNewTeamVisibility.write(visibility, into: &buf)
             
         
         case let .createChannel(teamId,name,description,`private`,showForEveryone):
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(13))
             FfiConverterString.write(teamId, into: &buf)
             FfiConverterString.write(name, into: &buf)
             FfiConverterString.write(description, into: &buf)
@@ -17691,25 +17710,25 @@ public struct FfiConverterTypeTeamsAdminAction: FfiConverterRustBuffer {
             
         
         case let .leaveTeam(teamId):
-            writeInt(&buf, Int32(13))
-            FfiConverterString.write(teamId, into: &buf)
-            
-        
-        case let .showJoinCode(teamId):
             writeInt(&buf, Int32(14))
             FfiConverterString.write(teamId, into: &buf)
             
         
-        case .resetJoinCode:
+        case let .showJoinCode(teamId):
             writeInt(&buf, Int32(15))
+            FfiConverterString.write(teamId, into: &buf)
+            
         
-        
-        case .closeJoinCode:
+        case .resetJoinCode:
             writeInt(&buf, Int32(16))
         
         
-        case .dismissError:
+        case .closeJoinCode:
             writeInt(&buf, Int32(17))
+        
+        
+        case .dismissError:
+            writeInt(&buf, Int32(18))
         
         }
     }

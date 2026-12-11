@@ -315,7 +315,7 @@ impl App {
             has_attachment: f.has_attachment,
             mentions: f
                 .mentions_me
-                .then(|| me.rsplit(':').next().unwrap_or_default().to_owned())
+                .then(|| oid(&me).to_owned())
                 .filter(|oid| !oid.is_empty()),
             kind: match f.kind {
                 SearchKind::Everywhere => SearchIn::Everywhere,

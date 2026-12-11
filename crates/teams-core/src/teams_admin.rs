@@ -72,8 +72,10 @@ pub struct NewTeamView {
     pub label: String,
     pub sub_labels: Vec<TeamLabelChoice>,
     pub sub_label: String,
-    pub allow_private: bool,
-    pub allow_public: bool,
+    /// The chosen label forbids private teams.
+    pub public_only: bool,
+    /// The chosen label forbids public and org-wide teams.
+    pub private_only: bool,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct TeamsAdminView {
@@ -103,6 +105,7 @@ pub enum TeamsAdminAction {
     },
     /// The "Create a team" dialog opens: reads the tenant's naming policy and labels.
     OpenNewTeam,
+    CloseNewTeam,
     NewTeamName {
         name: String,
     },
@@ -303,6 +306,7 @@ impl App {
                 match result {
                     Ok(team) => {
                         self.teams_admin.created += 1;
+                        self.teams_admin.new_team = None;
                         *self.notice = Some(t("core.teams_admin.team_created").into());
                         self.after_team_change(team)
                     }
@@ -483,13 +487,17 @@ impl App {
                     loading: true,
                     ..NewTeamForm::default()
                 });
-                let oid = self.me.rsplit(':').next().unwrap_or_default().to_owned();
+                let oid = oid(&self.me).to_owned();
                 Task::perform(
                     async move { client.team_policy(&oid).await },
                     move |policy| {
                         Msg::TeamsAdmin(TeamsAdminMsg::Policy(generation, opened, policy))
                     },
                 )
+            }
+            TeamsAdminAction::CloseNewTeam => {
+                self.teams_admin.new_team = None;
+                Task::none()
             }
             TeamsAdminAction::NewTeamName { name } => {
                 if let Some(form) = &mut self.teams_admin.new_team {
@@ -765,12 +773,11 @@ impl NewTeamForm {
             .unwrap_or_default();
         form
     }
-    /// The labels offered, by priority; a mandatory label leaves out a "None" label of the tenant.
+    /// The labels offered, by priority, without the tenant's "None": the dialog adds its own when optional.
     fn labels(&self) -> Vec<&SensitivityLabel> {
-        let mandatory = self.policy.labels_mandatory;
         by_priority(&self.policy.labels)
             .into_iter()
-            .filter(|l| !(mandatory && l.id.is_empty() && l.name == "None"))
+            .filter(|l| !(l.id.is_empty() && l.name == "None"))
             .collect()
     }
     fn label(&self) -> Option<&SensitivityLabel> {
@@ -778,6 +785,10 @@ impl NewTeamForm {
     }
     fn sub_label(&self) -> Option<&SensitivityLabel> {
         self.label()?.sub_labels.iter().find(|s| s.id == self.sub_label)
+    }
+    /// The label the team gets: the sublabel, else the label.
+    fn chosen(&self) -> Option<&SensitivityLabel> {
+        self.sub_label().or(self.label())
     }
     /// The web client's default label (marked, or holding a default sublabel), else the first one when mandatory.
     fn default_label(&self) -> (String, String) {
@@ -810,12 +821,10 @@ impl NewTeamForm {
         self.sub_label = first_sub_label(label);
         self.label = id;
     }
-    /// Whether the chosen label lets the team be (private, public).
-    fn allows(&self) -> (bool, bool) {
-        match self.sub_label().or(self.label()) {
-            Some(l) => (l.allow_private, l.allow_public),
-            None => (true, true),
-        }
+    /// Whether the chosen label makes the team (public only, private only).
+    fn privacy_only(&self) -> (bool, bool) {
+        self.chosen()
+            .map_or((false, false), |l| (!l.allow_private, !l.allow_public))
     }
     fn check(
         &self,
@@ -826,24 +835,21 @@ impl NewTeamForm {
         if name.trim().is_empty() {
             return Err(t("core.teams_admin.name_required").into());
         }
-        if let Some(e) = name_error(name, &self.policy.prefix, &self.policy.suffix) {
+        if let Some(e) = name_error(name.trim(), &self.policy.prefix, &self.policy.suffix) {
             return Err(e);
         }
-        if description.trim().len() > DESCRIPTION_MAX {
-            return Err(tf!(
-                "core.teams_admin.description_too_long",
-                max = DESCRIPTION_MAX
-            ));
+        if let Some(e) = description_error(description) {
+            return Err(e);
         }
         if has_url(description) {
             return Err(t("core.teams_admin.no_url_in_description").into());
         }
-        let (private, public) = self.allows();
+        let (public_only, private_only) = self.privacy_only();
         match visibility {
-            NewTeamVisibility::Private if !private => {
+            NewTeamVisibility::Private if public_only => {
                 Err(t("core.teams_admin.private_not_allowed").into())
             }
-            NewTeamVisibility::Public | NewTeamVisibility::OrgWide if !public => {
+            NewTeamVisibility::Public | NewTeamVisibility::OrgWide if private_only => {
                 Err(t("core.teams_admin.public_not_allowed").into())
             }
             _ => Ok(()),
@@ -851,7 +857,7 @@ impl NewTeamForm {
     }
     fn new_team(&self, name: String, description: String, visibility: NewTeamVisibility) -> NewTeam {
         let policy = &self.policy;
-        let label = self.sub_label().or(self.label()).map(|l| l.id.clone());
+        let label = self.chosen().map(|l| l.id.clone());
         NewTeam {
             name,
             description,
@@ -897,12 +903,13 @@ impl NewTeamForm {
             }
             labels
         };
-        let (allow_private, allow_public) = self.allows();
+        let (public_only, private_only) = self.privacy_only();
+        let name = self.name.trim();
         NewTeamView {
             loading: self.loading,
             preview: (!policy.prefix.is_empty() || !policy.suffix.is_empty())
-                .then(|| format!("{}{}{}", policy.prefix, self.name, policy.suffix)),
-            name_error: name_error(&self.name, &policy.prefix, &policy.suffix),
+                .then(|| format!("{}{name}{}", policy.prefix, policy.suffix)),
+            name_error: name_error(name, &policy.prefix, &policy.suffix),
             labels,
             classification,
             label: if classification {
@@ -915,8 +922,8 @@ impl NewTeamForm {
                 .map(|l| by_priority(&l.sub_labels).into_iter().map(choice).collect())
                 .unwrap_or_default(),
             sub_label: self.sub_label.clone(),
-            allow_private,
-            allow_public,
+            public_only,
+            private_only,
         }
     }
 }
@@ -941,6 +948,14 @@ fn name_error(name: &str, prefix: &str, suffix: &str) -> Option<String> {
         return Some(tf!("core.teams_admin.name_too_long", max = max));
     }
     has_url(&preview).then(|| t("core.teams_admin.no_url_in_name").into())
+}
+fn description_error(description: &str) -> Option<String> {
+    (description.trim().len() > DESCRIPTION_MAX).then(|| {
+        tf!(
+            "core.teams_admin.description_too_long",
+            max = DESCRIPTION_MAX
+        )
+    })
 }
 /// The web client's `/^(www\.[^.]+\.[^.]+(?:\.[^.]+)?)|(https?:\/\/[^.]+\.[^.]+(?:\.[^.]+)?)/m`.
 fn has_url(text: &str) -> bool {
@@ -967,15 +982,18 @@ fn naming_outcome(naming: Result<TeamNaming, teams_chat::Error>) -> Result<Optio
     let Ok(naming) = naming else {
         return Err(t("core.teams_admin.name_validation_failed").into());
     };
-    if let Some(alias) = naming.mail_nickname.filter(|a| !a.is_empty()) {
-        return Ok(Some(alias));
+    if !naming.mail_nickname.is_empty() {
+        return Ok(Some(naming.mail_nickname));
     }
-    match naming.code.as_deref() {
-        Some("ContainsBlockedWord") => Err(match naming.blocked_word.filter(|w| !w.is_empty()) {
-            Some(word) => tf!("core.teams_admin.blocked_word", word = word),
-            None => t("core.teams_admin.blocked_words").into(),
-        }),
-        Some("MissingPrefixSuffix") => Err(t("core.teams_admin.missing_prefix_suffix").into()),
+    match naming.code.as_str() {
+        "ContainsBlockedWord" if naming.blocked_word.is_empty() => {
+            Err(t("core.teams_admin.blocked_words").into())
+        }
+        "ContainsBlockedWord" => Err(tf!(
+            "core.teams_admin.blocked_word",
+            word = naming.blocked_word
+        )),
+        "MissingPrefixSuffix" => Err(t("core.teams_admin.missing_prefix_suffix").into()),
         _ => Ok(None),
     }
 }
@@ -1025,13 +1043,7 @@ fn validate_channel(name: &str, description: &str, existing: &[String]) -> Resul
     if existing.iter().any(|e| e.trim().eq_ignore_ascii_case(name)) {
         return Err(t("core.teams_admin.channel_name_taken").into());
     }
-    if description.trim().len() > DESCRIPTION_MAX {
-        return Err(tf!(
-            "core.teams_admin.description_too_long",
-            max = DESCRIPTION_MAX
-        ));
-    }
-    Ok(())
+    description_error(description).map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -1107,6 +1119,11 @@ mod tests {
             check(&form, &"x".repeat(250)),
             Err(tf!("core.teams_admin.name_too_long", max = 249))
         );
+        form.name = format!("  {}  ", "x".repeat(249));
+        assert_eq!(form.view().name_error, None, "checked trimmed, as sent");
+        assert!(check(&form, &form.name).is_ok());
+        form.name = " Ventes ".into();
+        assert_eq!(form.view().preview.as_deref(), Some("GRP-Ventes-FR"));
         form.name = "https://a.b".into();
         assert!(form.view().name_error.is_some(), "checked while typing");
         assert_eq!(NewTeamForm::default().view().preview, None, "no policy, no preview");
@@ -1133,6 +1150,18 @@ mod tests {
         assert_eq!((mandatory.label.as_str(), mandatory.sub_label.as_str()), ("b", ""));
     }
     #[test]
+    fn the_tenants_none_label_gives_way_to_the_dialogs_own() {
+        let none = SensitivityLabel {
+            name: "None".into(),
+            ..label("", Some(9), vec![])
+        };
+        for mandatory in [false, true] {
+            let view = form(vec![label("a", Some(1), vec![]), none.clone()], mandatory).view();
+            let empty = view.labels.iter().filter(|l| l.id.is_empty()).count();
+            assert_eq!(empty, usize::from(!mandatory), "mandatory: {mandatory}");
+        }
+    }
+    #[test]
     fn default_labels_and_protect_group_rules_pick_the_privacy() {
         let mut secret = label("secret", Some(1), vec![]);
         secret.allow_private = true;
@@ -1142,7 +1171,7 @@ mod tests {
         open.is_default = true;
         let mut form = form(vec![secret, open], false);
         assert_eq!(form.label, "open");
-        assert_eq!(form.allows(), (false, true));
+        assert_eq!(form.privacy_only(), (true, false));
         assert!(form.check("Ventes", "", NewTeamVisibility::Private).is_err());
         assert!(form.check("Ventes", "", NewTeamVisibility::OrgWide).is_ok());
         form.select_label("secret".into());

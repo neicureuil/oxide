@@ -3053,6 +3053,10 @@ pub(crate) fn chat_peer<'a>(c: &'a Conversation, me: &str) -> Option<&'a str> {
         .map(|m| m.id.as_str())
         .filter(|id| id.starts_with("8:"))
 }
+/// The Entra object id ending an MRI such as `8:orgid:<oid>`.
+pub(crate) fn oid(mri: &str) -> &str {
+    mri.rsplit(':').next().unwrap_or_default()
+}
 pub(crate) fn chat_title(c: &Conversation, me: &str) -> String {
     if c.id == NOTES {
         return notes_title().into();
