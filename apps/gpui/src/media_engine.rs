@@ -343,7 +343,7 @@ fn ice_server(server: IceServerView) -> teams_media::IceServer {
 }
 
 /// The devices chosen in Settings, for this call and the next ones.
-fn apply_devices(this: &mut Oxide) {
+pub fn apply_devices(this: &mut Oxide) {
     let devices = media_devices::engine_devices(&this.prefs, &this.ui.call.devices);
     this.ui.call.media.engine().set_devices(devices);
 }

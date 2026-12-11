@@ -30,6 +30,14 @@ pub fn audio_devices() -> Vec<AudioDevice> {
 }
 
 pub(crate) fn list(factory: &PeerConnectionFactory) -> Vec<AudioDevice> {
+    all(factory)
+        .into_iter()
+        .filter(|d| !is_system_alias(d))
+        .collect()
+}
+
+/// Every device the module reports, the system default's alias included.
+fn all(factory: &PeerConnectionFactory) -> Vec<AudioDevice> {
     let mut devices = Vec::new();
     for i in 0..factory.recording_devices().max(0) as u16 {
         devices.push(AudioDevice {
@@ -45,30 +53,41 @@ pub(crate) fn list(factory: &PeerConnectionFactory) -> Vec<AudioDevice> {
             input: false,
         });
     }
-    // Index 0 is the system default's alias (id "default" on macOS); `None` already means it.
-    devices.retain(|d| d.id != "default" && !d.name.starts_with("default ("));
     devices
 }
 
-/// Selects the chosen microphone and speaker; the defaults stay when they're unplugged.
+/// The system default's alias at index 0 (id "default" on macOS), which `None` stands for.
+fn is_system_alias(device: &AudioDevice) -> bool {
+    device.id == "default" || device.name.starts_with("default (")
+}
+
+/// Selects the chosen microphone and speaker, else the system default's alias when listed (macOS).
 pub(crate) fn apply(
     factory: &PeerConnectionFactory,
     microphone: Option<&DeviceChoice>,
     speaker: Option<&DeviceChoice>,
 ) {
-    let devices = list(factory);
-    let find = |choice: &DeviceChoice, input: bool| {
-        let kind = || devices.iter().filter(move |d| d.input == input);
-        kind()
-            .find(|d| d.id == choice.id)
-            .or_else(|| kind().find(|d| d.name == choice.name))
+    let devices = all(factory);
+    let find = |choice: Option<&DeviceChoice>, input: bool| {
+        let kind = |alias: bool| {
+            devices
+                .iter()
+                .filter(move |d| d.input == input && is_system_alias(d) == alias)
+        };
+        choice
+            .and_then(|choice| {
+                kind(false)
+                    .find(|d| d.id == choice.id)
+                    .or_else(|| kind(false).find(|d| d.name == choice.name))
+            })
+            .or_else(|| kind(true).next())
             .map(|d| d.id.clone())
     };
-    if let Some(id) = microphone.and_then(|c| find(c, true)) {
+    if let Some(id) = find(microphone, true) {
         let ok = factory.set_recording_device_by_guid(&id);
         log::info!("microphone {id}: {ok}");
     }
-    if let Some(id) = speaker.and_then(|c| find(c, false)) {
+    if let Some(id) = find(speaker, false) {
         let ok = factory.set_playout_device_by_guid(&id);
         log::info!("speaker {id}: {ok}");
     }

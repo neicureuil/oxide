@@ -204,14 +204,20 @@ private struct PrejoinScreen: View {
         VStack(alignment: .leading, spacing: 4) {
             Label(title, systemImage: symbol).font(.figtree(12, .semibold)).foregroundStyle(Theme.muted)
             Picker(title, selection: selection) {
-                Text(L("ui.call_window.system_default")).tag("")
-                ForEach(options, id: \.id) { Text($0.name).tag($0.id) }
-                if !selection.wrappedValue.isEmpty && !options.contains(where: { $0.id == selection.wrappedValue }) {
-                    Text(L("ui.call_window.device_not_connected")).tag(selection.wrappedValue)
-                }
+                deviceChoices(selection: selection.wrappedValue, options: options)
             }
             .labelsHidden()
         }
+    }
+}
+
+/// "System default", each connected device, and a disconnected choice kept as such: a device picker's entries.
+@ViewBuilder
+private func deviceChoices(selection: String, options: [(id: String, name: String)]) -> some View {
+    Text(L("ui.call_window.system_default")).tag("")
+    ForEach(options, id: \.id) { Text($0.name).tag($0.id) }
+    if !selection.isEmpty && !options.contains(where: { $0.id == selection }) {
+        Text(L("ui.call_window.device_not_connected")).tag(selection)
     }
 }
 
@@ -353,6 +359,11 @@ private struct InCallView: View {
     @State private var pickingScreen = false
     @State private var layout = CallLayoutState()
     @State private var localRecordingError: String?
+    /// Created once the view appears: the call window rebuilds this struct often, and each instance adds listeners.
+    @State private var devices: MediaDevices?
+    @AppStorage(MediaDevicePreferences.microphoneKey) private var microphone = ""
+    @AppStorage(MediaDevicePreferences.speakerKey) private var speaker = ""
+    @AppStorage(MediaDevicePreferences.cameraKey) private var camera = ""
     private func send(_ action: CallAction) { store.send(.call(action: action)) }
 
     var body: some View {
@@ -390,6 +401,8 @@ private struct InCallView: View {
                 controls
             }
         }
+        .onChange(of: [microphone, speaker, camera]) { _, _ in store.media.applyDevices() }
+        .onAppear { if devices == nil { devices = MediaDevices() } }
         .sheet(isPresented: $pickingScreen) {
             ScreenSharePicker(share: { choice in
                 pickingScreen = false
@@ -552,13 +565,38 @@ private struct InCallView: View {
                 .foregroundStyle(on ? .white : Theme.text)
                 .background(on ? Theme.danger : Theme.input, in: RoundedRectangle(cornerRadius: 10))
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .pointerCursor()
+        .controlMenu()
         .help(L("ui.call_window.record"))
         .accessibilityLabel(L("ui.call_window.record"))
+    }
+
+    /// Microphone, speaker and camera, switched during the call and kept as the choice for the next ones.
+    private var devicesMenu: some View {
+        Menu {
+            devicePicker(L("ui.call_window.microphone"), selection: $microphone,
+                         options: (devices?.microphones ?? []).map { ($0.uid, $0.name) })
+            devicePicker(L("ui.call_window.speaker"), selection: $speaker,
+                         options: (devices?.speakers ?? []).map { ($0.uid, $0.name) })
+            devicePicker(L("ui.call_window.camera"), selection: $camera,
+                         options: (devices?.cameras ?? []).map { ($0.uniqueID, $0.name) })
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 16))
+                .frame(width: 44, height: 38)
+                .foregroundStyle(Theme.text)
+                .background(Theme.input, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .controlMenu()
+        .help(L("ui.call_window.devices"))
+        .accessibilityLabel(L("ui.call_window.devices"))
+    }
+
+    private func devicePicker(_ title: String, selection: Binding<String>,
+                              options: [(id: String, name: String)]) -> some View {
+        Picker(title, selection: selection) {
+            deviceChoices(selection: selection.wrappedValue, options: options)
+        }
+        .pickerStyle(.inline)
     }
 
     private var controls: some View {
@@ -589,6 +627,7 @@ private struct InCallView: View {
                          label: call.speaker ? L("ui.call_window.mute_speaker") : L("ui.call_window.unmute_speaker")) {
                 send(.setSpeaker(on: !call.speaker))
             }
+            devicesMenu
             if call.phase == .connected {
                 Menu {
                     ForEach(CallLayout.allCases) { option in
@@ -609,11 +648,7 @@ private struct InCallView: View {
                         .foregroundStyle(Theme.text)
                         .background(Theme.input, in: RoundedRectangle(cornerRadius: 10))
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .pointerCursor()
+                .controlMenu()
                 .help(L("ui.call_window.layout"))
                 .accessibilityLabel(L("ui.call_window.layout_2") + layout.current.title)
             }
@@ -723,6 +758,17 @@ private struct LevelBar: View {
                 Capsule().fill(Theme.accent).frame(width: geometry.size.width * CGFloat(tester.level))
             }
         }
+    }
+}
+
+private extension View {
+    /// A menu of the call's control bar: its label is the button.
+    func controlMenu() -> some View {
+        menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .pointerCursor()
     }
 }
 

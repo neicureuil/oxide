@@ -2971,6 +2971,10 @@
     "fr": "Périphérique non connecté",
     "en": "Device not connected"
   },
+  "ui.call_window.devices": {
+    "fr": "Périphériques",
+    "en": "Devices"
+  },
   "ui.call_window.dismiss": {
     "fr": "Fermer",
     "en": "Dismiss"
