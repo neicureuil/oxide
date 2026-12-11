@@ -20,6 +20,17 @@ use crate::{PushedRequest, RealtimeConfig, RealtimeEvent, Sink};
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) TeamsRust/0.1";
 /// Version of the web Trouter library whose behaviour this mirrors.
 const LIB_VERSION: &str = "2026.05.01.1";
+/// `userActivitySecondResendDelayMs`: the web client sends its activity twice once connected.
+const USER_ACTIVITY_RESEND: Duration = Duration::from_secs(10);
+
+/// Always active, like a web client in use; an endpoint of unknown activity may get pushes late.
+fn user_activity() -> Value {
+    json!({"state": "active", "cv": LIB_VERSION})
+}
+
+fn user_activity_event(id: u64) -> Packet {
+    Packet::event(Some(id), "user.activity", &[user_activity()])
+}
 
 enum Failure {
     /// Worth retrying after a backoff.
@@ -288,7 +299,8 @@ impl<A: Authenticator> Connection<'_, A> {
             .append_pair("epid", &self.config.endpoint_id)
             .append_pair("ccid", ccid)
             .append_pair("cor_id", &self.config.session_id)
-            .append_pair("con_num", &self.con_num());
+            .append_pair("con_num", &self.con_num())
+            .append_pair("userActivity", &user_activity().to_string());
     }
 
     /// socket.io 0.9 handshake: `sid:heartbeat:close:transports`.
@@ -634,6 +646,7 @@ async fn session<A: Authenticator>(
     let mut last_ping = tokio::time::Instant::now();
     let mut pong: Option<(u64, tokio::time::Instant)> = None;
     let mut register_at: Option<tokio::time::Instant> = None;
+    let mut activity_at: Option<tokio::time::Instant> = None;
     let connect_deadline = tokio::time::Instant::now() + timing.connect_timeout;
     let far = Duration::from_secs(86400 * 365);
 
@@ -643,6 +656,7 @@ async fn session<A: Authenticator>(
             .map(|(_, at)| at)
             .unwrap_or_else(|| tokio::time::Instant::now() + far);
         let renew_at = register_at.unwrap_or_else(|| tokio::time::Instant::now() + far);
+        let resend_at = activity_at.unwrap_or_else(|| tokio::time::Instant::now() + far);
         let connect_at = if connected {
             tokio::time::Instant::now() + far
         } else {
@@ -673,6 +687,13 @@ async fn session<A: Authenticator>(
                 pong = Some((next_id, tokio::time::Instant::now() + ping_timing().1));
                 last_ping = tokio::time::Instant::now();
             }
+            _ = tokio::time::sleep_until(resend_at), if connected => {
+                activity_at = None;
+                next_id += 1;
+                let packet = user_activity_event(next_id);
+                link.send(packet.encode()).await
+                    .map_err(|e| Failure::Retry(tf!("realtime.trouter.trouter_send", error = e)))?;
+            }
             _ = tokio::time::sleep_until(renew_at), if connected => {
                 match connection.register(&allocation.surl, allocation.ttl).await {
                     Ok(ttl) => {
@@ -699,12 +720,6 @@ async fn session<A: Authenticator>(
                         Kind::Connect if !connected => {
                             connected = true;
                             sink(RealtimeEvent::Connected { surl: surl.clone() });
-                            // Over polling, the web client sends activity in the query instead.
-                            if link.is_websocket() {
-                                next_id += 1;
-                                replies.push(Packet::event(Some(next_id), "user.activity",
-                                    &[json!({"state": "active", "cv": LIB_VERSION})]));
-                            }
                             register_at = Some(tokio::time::Instant::now());
                         }
                         Kind::Heartbeat => replies.push(Packet::new(Kind::Heartbeat, "")),
@@ -746,6 +761,12 @@ async fn session<A: Authenticator>(
                                 "trouter.connected" => {
                                     if let Some(ccid) = args.first().and_then(|a| a.get("ccid")).and_then(Value::as_str) {
                                         cache.ccid = ccid.to_owned();
+                                    }
+                                    // Like the web client: only once Trouter confirms; over polling the query carries it.
+                                    if link.is_websocket() {
+                                        next_id += 1;
+                                        replies.push(user_activity_event(next_id));
+                                        activity_at = Some(tokio::time::Instant::now() + USER_ACTIVITY_RESEND);
                                     }
                                 }
                                 "trouter.reconnect" => {
