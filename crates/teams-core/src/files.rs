@@ -1215,7 +1215,7 @@ impl App {
                         object_id: m.id.strip_prefix("8:orgid:").map(str::to_owned),
                         email: profile.map(|p| p.email.clone()).unwrap_or_default(),
                         federated: profile.is_some_and(|p| p.federated),
-                        guest: profile.is_some_and(|p| p.guest),
+                        guest: m.role.as_deref() == Some("Guest") || profile.is_some_and(|p| p.guest),
                     }
                 })
                 .collect(),

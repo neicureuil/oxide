@@ -1001,8 +1001,8 @@ impl App {
                     }
                     Err(error) => self.activity.error = Some(error),
                 }
-                // The list is in front: what arrives is seen, the bell stays at zero.
-                if *self.nav == Nav::Activity && self.notifications.active {
+                // The list is in sight: what arrives is seen, the bell stays at zero.
+                if *self.nav == Nav::Activity && self.client_active() {
                     return self.reset_activity_count();
                 }
                 Task::none()

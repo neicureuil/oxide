@@ -1150,12 +1150,16 @@ impl App {
             _ => Task::none(),
         }
     }
-    /// Back in sight: the open conversation is read, as `useConsumptionHorizon` once the client is active.
-    pub(crate) fn mark_open_read(&self) -> Task<Msg> {
-        match &*self.selected {
+    /// Back in sight: the open conversation is read, as `useConsumptionHorizon` once the client is active, and an open feed seen.
+    pub(crate) fn mark_open_read(&mut self) -> Task<Msg> {
+        let read = match &*self.selected {
             Some(selection) => self.mark_read(selection.clone()),
             None => Task::none(),
+        };
+        if *self.nav == Nav::Activity {
+            return Task::batch([read, self.reset_activity_count()]);
         }
+        read
     }
     fn refresh_views(&mut self, foreground: bool) -> Task<Msg> {
         // What moves with time: a pause may have ended, a typer timed out, the calendar, calls and loading flags.
