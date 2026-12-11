@@ -49,6 +49,8 @@ pub(crate) enum Event {
     VoicemailFinished(u64),
     /// AppKit asked to quit: hang up first when in a call.
     Terminate,
+    /// Time to tell the core what is seen of the user (`IdleTracker`).
+    Activity,
 }
 
 /// A click or an action on a banner.
@@ -90,10 +92,21 @@ pub fn start(window: &mut Window, cx: &mut Context<Oxide>) {
     crate::platform_notifications::request_permission();
     crate::platform_network::start();
     platform_app::install();
+    platform_app::watch_activity();
     dock_icon_when_unbundled();
     // Read by AppKit's quit request, which cannot wait for this window's task.
     cx.observe_self(|this, _| platform_app::set_in_call(this.in_call()))
         .detach();
+
+    // Presence and read receipts follow the user at the desk, checked every 15 s as `IdleTracker.swift`.
+    cx.spawn(async move |_, cx| {
+        while post(Event::Activity) {
+            cx.background_executor()
+                .timer(Duration::from_secs(15))
+                .await;
+        }
+    })
+    .detach();
 
     cx.spawn(async move |this, cx| {
         let mut reconnect: Option<Task<()>> = None;
@@ -134,6 +147,15 @@ pub fn start(window: &mut Window, cx: &mut Context<Oxide>) {
                         }
                     }
                     platform_app::quit_now(cx);
+                }
+                // Not through `handle`: a check needs no redraw.
+                Event::Activity => {
+                    if this
+                        .update(cx, |this, _| platform_app::report_activity(&this.core))
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
                 event => {
                     if this.update(cx, |this, cx| handle(this, event, cx)).is_err() {
@@ -195,7 +217,7 @@ fn handle(this: &mut Oxide, event: Event, cx: &mut Context<Oxide>) {
         Event::VoicemailFinished(generation) => {
             crate::platform_media::voicemail_finished(generation)
         }
-        Event::NetworkChanged | Event::Terminate => {}
+        Event::NetworkChanged | Event::Terminate | Event::Activity => {}
     }
     cx.notify();
 }

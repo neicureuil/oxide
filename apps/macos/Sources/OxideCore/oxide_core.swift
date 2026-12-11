@@ -1396,9 +1396,9 @@ public protocol OxideCoreProtocol: AnyObject, Sendable {
     func setActive(active: Bool) 
     
     /**
-     * Idle (5 minutes without input, or locked) and hidden window, for presence and read receipts; banners follow [`Self::set_active`].
+     * What is seen of the user, for presence and read receipts: idle is decided here; banners follow [`Self::set_active`].
      */
-    func setUserActivity(idle: Bool, hidden: Bool) 
+    func setUserActivity(secondsSinceInput: UInt64, lockedOrAsleep: Bool, hidden: Bool) 
     
     func takeAvatar(id: String)  -> ImageData?
     
@@ -1504,13 +1504,14 @@ open func setActive(active: Bool)  {try! rustCall() {
 }
     
     /**
-     * Idle (5 minutes without input, or locked) and hidden window, for presence and read receipts; banners follow [`Self::set_active`].
+     * What is seen of the user, for presence and read receipts: idle is decided here; banners follow [`Self::set_active`].
      */
-open func setUserActivity(idle: Bool, hidden: Bool)  {try! rustCall() {
+open func setUserActivity(secondsSinceInput: UInt64, lockedOrAsleep: Bool, hidden: Bool)  {try! rustCall() {
         uniffiCallStatus in
     uniffi_teams_core_fn_method_oxidecore_set_user_activity(
             self.uniffiCloneHandle(),
-        FfiConverterBool.lower(idle),
+        FfiConverterUInt64.lower(secondsSinceInput),
+        FfiConverterBool.lower(lockedOrAsleep),
         FfiConverterBool.lower(hidden),uniffiCallStatus
     )
 }
@@ -20525,7 +20526,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_teams_core_checksum_method_oxidecore_set_active() != 52625) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_teams_core_checksum_method_oxidecore_set_user_activity() != 17457) {
+    if (uniffi_teams_core_checksum_method_oxidecore_set_user_activity() != 38950) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_teams_core_checksum_method_oxidecore_take_avatar() != 53920) {

@@ -1981,6 +1981,13 @@ fn marks_read(task: &Task<Msg>) -> bool {
         .iter()
         .any(|job| matches!(job, crate::task::Job::Done(Msg::MarkRead(..))))
 }
+fn activity(seconds_since_input: u64, locked_or_asleep: bool, hidden: bool) -> Msg {
+    Msg::Me(MeMsg::Activity {
+        since_input: Duration::from_secs(seconds_since_input),
+        locked_or_asleep,
+        hidden,
+    })
+}
 /// `enableConsumptionHorizonClientStateCheck`: a chat out of sight stays unread until the user looks again.
 #[tokio::test]
 async fn messages_arriving_out_of_sight_are_read_once_the_window_is_back() {
@@ -1988,11 +1995,15 @@ async fn messages_arriving_out_of_sight_are_read_once_the_window_is_back() {
     h.until("feed", |a| a.selected.is_some() && !a.conv.messages().is_empty() && !a.conv.loading()).await;
     let selection = h.app.selected.clone().expect("a chat is open");
     assert!(marks_read(&h.app.handle(Msg::FeedMerged(selection.clone()))));
-    let _ = h.app.update(Msg::Me(MeMsg::Activity { idle: false, hidden: true }));
+    let _ = h.app.update(activity(0, false, true));
     assert!(!marks_read(&h.app.handle(Msg::FeedMerged(selection.clone()))));
-    assert!(marks_read(&h.app.handle(Msg::Me(MeMsg::Activity { idle: false, hidden: false }))));
+    assert!(marks_read(&h.app.handle(activity(0, false, false))));
+    let _ = h.app.update(activity(299, false, false));
+    assert!(marks_read(&h.app.handle(Msg::FeedMerged(selection.clone()))));
     // Idle at the desk is not reading either, but a call keeps the client very active.
-    let _ = h.app.update(Msg::Me(MeMsg::Activity { idle: true, hidden: false }));
+    let _ = h.app.update(activity(0, true, false));
+    assert!(!marks_read(&h.app.handle(Msg::FeedMerged(selection.clone()))));
+    let _ = h.app.update(activity(300, false, false));
     assert!(!marks_read(&h.app.handle(Msg::FeedMerged(selection.clone()))));
     let _ = h.app.sync_call_presence(me::CallPresence::InCall);
     assert!(marks_read(&h.app.handle(Msg::FeedMerged(selection))));

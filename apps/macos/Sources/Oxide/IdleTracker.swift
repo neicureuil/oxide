@@ -1,13 +1,11 @@
 import AppKit
 import CoreGraphics
 
-/// The web client's idle tracking: idle after 5 minutes without input, at once when the session locks or the Mac sleeps.
+/// What the web client's idle tracking watches; the core decides from it when the user is idle.
 @MainActor
 final class IdleTracker {
-    /// `(idle, hidden)` on every check; the core ignores repeats.
-    var onCheck: ((Bool, Bool) -> Void)?
-    /// `appIdleTimeoutInMs`.
-    private static let idleAfter: TimeInterval = 300
+    /// `(secondsSinceInput, lockedOrAsleep, hidden)` on every check; the core ignores repeats.
+    var onCheck: ((UInt64, Bool, Bool) -> Void)?
     private var locked = false
     private var asleep = false
     private var timer: Timer?
@@ -45,8 +43,7 @@ final class IdleTracker {
         let anyInput = CGEventType(rawValue: ~0)!
         // Reading the time since the last input needs no accessibility permission.
         let quiet = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
-        let idle = locked || asleep || quiet >= Self.idleAfter
         let hidden = !NSApp.occlusionState.contains(.visible)
-        onCheck?(idle, hidden)
+        onCheck?(UInt64(quiet), locked || asleep, hidden)
     }
 }

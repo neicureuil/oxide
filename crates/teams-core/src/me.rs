@@ -11,6 +11,8 @@ type Saving =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), teams_chat::Error>> + Send>>;
 /// `presencePostHeartbeatIntervalInMs`: the endpoint's heartbeat.
 const HEARTBEAT: Duration = Duration::from_secs(120);
+/// `appIdleTimeoutInMs`: without input for this long, the user is idle.
+const APP_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a status just chosen is shown while UPS still reports the previous one.
 const PROPAGATION: Duration = Duration::from_secs(30);
 /// "Never" for a note, as the web client writes it.
@@ -185,8 +187,12 @@ pub(crate) enum MeMsg {
     Loaded(u64, Result<Option<Presence>, String>),
     /// The endpoint was published (`true`) or its heartbeat sent (`false`).
     Endpoint(u64, bool, Result<(), (String, bool)>),
-    /// The machine is idle or locked (`idle`), the window out of sight (`hidden`).
-    Activity { idle: bool, hidden: bool },
+    /// What the platform sees of the user (`IdleTracker`): idle is decided here.
+    Activity {
+        since_input: Duration,
+        locked_or_asleep: bool,
+        hidden: bool,
+    },
     RepliesLoaded(u64, Result<AutomaticReplies, String>),
     RepliesSaved(u64, OutOfOffice, Result<(), String>),
 }
@@ -203,7 +209,7 @@ pub(crate) struct MeState {
     endpoint: String,
     published: bool,
     heartbeat: Option<std::time::Instant>,
-    /// No input for 5 minutes, or the session locked: `machineState` is not `Active`.
+    /// No input for `APP_IDLE_TIMEOUT`, or the session locked: `machineState` is not `Active`.
     idle: bool,
     /// The window is minimized, hidden or covered: the open conversation is out of sight.
     hidden: bool,
@@ -375,7 +381,12 @@ impl App {
                     _ => Task::none(),
                 }
             }
-            MeMsg::Activity { idle, hidden } => {
+            MeMsg::Activity {
+                since_input,
+                locked_or_asleep,
+                hidden,
+            } => {
+                let idle = locked_or_asleep || since_input >= APP_IDLE_TIMEOUT;
                 let was_reading = self.client_active();
                 let me = &mut *self.me_state;
                 let became_active = me.idle && !idle;

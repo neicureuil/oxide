@@ -117,7 +117,9 @@ final class Store {
         }
         network.start()
         // Presence and read receipts follow the user at the desk; banners still follow the front window.
-        idle.onCheck = { [weak self] idle, hidden in self?.core?.setUserActivity(idle: idle, hidden: hidden) }
+        idle.onCheck = { [weak self] quiet, locked, hidden in
+            self?.core?.setUserActivity(secondsSinceInput: quiet, lockedOrAsleep: locked, hidden: hidden)
+        }
         idle.start()
         media.onEvent = { [weak self] event in
             switch event {

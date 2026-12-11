@@ -735,10 +735,19 @@ impl OxideCore {
             changed
         });
     }
-    /// Idle (5 minutes without input, or locked) and hidden window, for presence and read receipts; banners follow [`Self::set_active`].
-    pub fn set_user_activity(&self, idle: bool, hidden: bool) {
+    /// What is seen of the user, for presence and read receipts: idle is decided here; banners follow [`Self::set_active`].
+    pub fn set_user_activity(
+        &self,
+        seconds_since_input: u64,
+        locked_or_asleep: bool,
+        hidden: bool,
+    ) {
         self.inner
-            .queue(Event::Msg(Msg::Me(app::me::MeMsg::Activity { idle, hidden })));
+            .queue(Event::Msg(Msg::Me(app::me::MeMsg::Activity {
+                since_input: Duration::from_secs(seconds_since_input),
+                locked_or_asleep,
+                hidden,
+            })));
     }
     /// File of a ready preview, handed over once: Swift keeps the only decoded copy.
     pub fn take_image(&self, src: String) -> Option<ImageData> {
