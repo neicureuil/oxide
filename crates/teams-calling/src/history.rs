@@ -16,7 +16,13 @@ pub struct LogMessage<'a> {
 pub const CALL_LOGS: &str = "48:calllogs";
 
 /// Numbers and bots the web client never shows (`callLogsBlacklistedMRIs`).
-const HIDDEN: [&str; 3] = ["4:*11", "4:*12", "4:*13"];
+const HIDDEN: [&str; 5] = [
+    "4:*11",
+    "4:*12",
+    "4:*13",
+    "28:72679538-1a2c-4dde-9484-3c2dc6b4d88e",
+    "28:cf28171e-fcfd-47e4-a1d6-79460b0b3ca0",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallDirection {
@@ -249,6 +255,10 @@ mod tests {
             message(
                 "5",
                 json!({"callId": "d", "startTime": "2026-10-13T10:00:00Z"}),
+            ),
+            message(
+                "6",
+                json!({"callId": "e", "targetParticipant": {"id": "28:cf28171e-fcfd-47e4-a1d6-79460b0b3ca0"}}),
             ),
         ];
         let logs = visible(page.iter().map(Stored::log));

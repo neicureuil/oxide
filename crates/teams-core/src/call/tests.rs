@@ -242,7 +242,7 @@ fn roster_roles_consent_and_connection_time_reach_the_view() {
         json!({"participants": {
         "8:orgid:me": {"displayName": "Moi"},
         "8:orgid:o": {"displayName": "Olga", "role": "Organizer"},
-        "8:orgid:g": {"displayName": "Invité", "state": "InLobby"}}}),
+        "8:orgid:g": {"displayName": "Invité", "endpoints": {"e": {"lobby": {}}}}}}),
     ));
     let _ = app.call_pushed(&pushed("call/acceptance/", json!({})));
     let call = app.call_part().active.unwrap();

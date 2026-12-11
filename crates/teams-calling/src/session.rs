@@ -13,14 +13,27 @@ use crate::payload::{self, Callbacks, Local, Media, Target};
 /// Delays of `csaTimeoutConfiguration`.
 pub const ESTABLISH_TIMEOUT: Duration = Duration::from_secs(90);
 pub const INCOMING_TIMEOUT: Duration = Duration::from_secs(75);
+/// `longerOutgoingCallEstablishmentTimeoutSec`: a 1:1 call to a phone number rings longer.
+pub const PSTN_ESTABLISH_TIMEOUT: Duration = Duration::from_secs(185);
 /// `conversationKeepAliveTimeoutSec` (2700 s), renewed a little early.
 pub const KEEP_ALIVE: Duration = Duration::from_secs(2400);
 /// End phrase of an incoming call nobody answered here.
 pub const MISSED: &str = "Missed";
 /// End phrase of a test call the Echo Bot could not join.
 pub const ECHO_BOT_UNAVAILABLE: &str = "EchoBotUnavailable";
+/// End phrase of an incoming call picked up on another device or by someone else (`acceptedElsewhereBy`).
+pub const ACCEPTED_ELSEWHERE: &str = "AcceptedElsewhere";
 /// `CALL_END_PHRASE.LOCAL_USER_INITIATED`, with code 487 (CANCEL) for an unanswered call.
 const LOCAL_USER_INITIATED: &str = "CallEndReasonLocalUserInitiated";
+/// `CALL_END_PHRASE.ESTABLISHMENT_TIMEOUT` and `CALL_END_SUB_CODE.CALL_ESTABLISHMENT_TIMEOUT`.
+const ESTABLISHMENT_TIMEOUT: &str = "CallEndReasonEstablishmentTimeout";
+const ESTABLISHMENT_TIMEOUT_SUB_CODE: u32 = 4506;
+/// `controllerName` of an acceptance that leaves us in the lobby (`LOBBY_CALL_CONTROLLER`).
+const LOBBY_CONTROLLER: &str = "lobby";
+/// Our answer to a transfer we cannot follow: `sD(7)`, as the web client answers an unusable request.
+const TRANSFER_UNSUPPORTED: u16 = 409;
+/// Statuses after which a conversation keep-alive is worth retrying (`_w`).
+const RETRYABLE: [u16; 10] = [0, 401, 490, 496, 498, 500, 502, 503, 504, 521];
 /// New offers after the service rejects ours, like the web client's `renegotiationAttempts`.
 const RENEGOTIATION_RETRIES: u32 = 3;
 
@@ -59,11 +72,16 @@ impl EndReason {
         }
     }
 
-    fn from_body(body: &Value) -> Self {
-        let end = ["callEnd", "conversationEnd", "end"]
+    /// The end object of a `callEnd` / `conversationEnd` body.
+    fn end_of(body: &Value) -> &Value {
+        ["callEnd", "conversationEnd", "end"]
             .iter()
             .find_map(|k| body.get(*k))
-            .unwrap_or(body);
+            .unwrap_or(body)
+    }
+
+    fn from_body(body: &Value) -> Self {
+        let end = Self::end_of(body);
         Self {
             code: end.get("code").and_then(Value::as_u64).unwrap_or(0) as u16,
             sub_code: end.get("subCode").and_then(Value::as_u64).unwrap_or(0) as u32,
@@ -84,6 +102,9 @@ impl EndReason {
         if self.phrase == ECHO_BOT_UNAVAILABLE {
             return t("calling.session.echo_bot_couldn_t_join_the")
             .into();
+        }
+        if self.phrase == ACCEPTED_ELSEWHERE {
+            return t("calling.session.answered_elsewhere").into();
         }
         match self.code {
             0 if self.local => t("calling.session.you_left_the_call").into(),
@@ -236,8 +257,15 @@ pub enum Op {
     SourceRequest,
     /// DELETE on the conversation controller: ends the call for everyone.
     EndForAll,
-    Mute(bool),
+    /// `updateEndpointState` with our microphone state: how we mute or unmute ourselves.
+    EndpointState,
+    /// Asks the service to lift the mute it imposed on us.
+    Unmute,
     KeepAlive,
+    /// Call leg keep-alive (`callLeg` link); `true` when it also moves the callback links.
+    CallKeepAlive(bool),
+    /// Our failure answer to a transfer request.
+    TransferCompletion,
     /// Adding the recorder bot.
     RecorderInvite,
     /// `start` (true) or `stop` to the bot's `commandUrl`, with the recorder's AAD token.
@@ -248,6 +276,8 @@ pub enum Op {
 pub enum Timer {
     Establish,
     KeepAlive,
+    /// At 90 % of the acceptance's `callKeepAliveInterval`.
+    CallKeepAlive,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -302,6 +332,8 @@ pub enum Command {
     LocalOfferRejected {
         retry: bool,
     },
+    /// Mute or unmute our microphone: asked by us, or imposed then lifted by the service.
+    LocalMute(bool),
 }
 
 /// Encoder bounds for one of our video lines, from the mixer's `fmtParams`.
@@ -329,7 +361,31 @@ pub struct CallSession {
     pub roster: BTreeMap<String, RosterEntry>,
     /// Latest `version` seen per participant: delta rosters have their own ordering.
     roster_versions: BTreeMap<String, i64>,
+    /// `sequenceNumber` of the latest full roster: older deltas are stale.
+    full_roster_sequence: Option<i64>,
     pub muted: bool,
+    /// The service mutes our microphone (`serverMuted` on our audio stream).
+    server_muted: bool,
+    /// Muted by the service rather than by us: unmuted when it lifts the mute.
+    muted_by_server: bool,
+    /// We asked the service to lift its mute: unmuted, and told, once it does.
+    unmute_requested: bool,
+    /// Microphone state the service last heard of (`None`: unknown), and the `endpointStateSequenceNumber` it came with.
+    announced_mute: Option<bool>,
+    endpoint_sequence: u64,
+    /// The join (or attach) was answered: endpoint state updates can go.
+    joined: bool,
+    /// The establishment timer runs; only the latest of `establish_timers` armed counts.
+    establishing: bool,
+    establish_timers: u32,
+    /// The conversation keep-alive timer runs.
+    keeping_alive: bool,
+    /// Call leg keep-alive: `callLeg` link of the acceptance and 90 % of its `callKeepAliveInterval`.
+    call_leg: Option<String>,
+    call_keep_alive: Option<Duration>,
+    /// The push channel moved before the links to tell were known (`linkUpdateRequested`).
+    conversation_links_requested: bool,
+    call_links_requested: bool,
     acknowledged: bool,
     echo_bot_added: bool,
     /// The mixer accepted our leg (`fromMixer`) but nobody called has joined yet.
@@ -375,27 +431,13 @@ fn text(value: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Lobby state, if the update says anything; the field names are unverified guesses around the web client's `lobby`.
-fn lobby_state(body: &Value) -> Option<bool> {
-    let candidates = [
-        body.get("selfParticipant"),
-        body.get("localParticipant"),
-        body.get("participant"),
-        body.get("conversationUpdate")
-            .and_then(|c| c.get("selfParticipant")),
-        Some(body),
-    ];
-    for candidate in candidates.into_iter().flatten() {
-        if let Some(flag) = candidate.get("isInLobby").and_then(Value::as_bool) {
-            return Some(flag);
-        }
-        for key in ["state", "lobbyState", "participantState"] {
-            if let Some(state) = candidate.get(key).and_then(Value::as_str) {
-                return Some(state.to_ascii_lowercase().contains("lobby"));
-            }
-        }
+/// `isLobby` of a roster endpoint: `lobby` (or `streamLobby`) instead of `call`; `None` when it says neither.
+fn endpoint_in_lobby(endpoint: &Value) -> Option<bool> {
+    if endpoint.get("lobby").is_some() || endpoint.get("streamLobby").is_some() {
+        Some(true)
+    } else {
+        endpoint.get("call").is_some().then_some(false)
     }
-    None
 }
 
 impl CallSession {
@@ -418,7 +460,21 @@ impl CallSession {
             phase,
             roster: BTreeMap::new(),
             roster_versions: BTreeMap::new(),
+            full_roster_sequence: None,
             muted: false,
+            server_muted: false,
+            muted_by_server: false,
+            unmute_requested: false,
+            announced_mute: Some(false),
+            endpoint_sequence: 0,
+            joined: false,
+            establishing: false,
+            establish_timers: 0,
+            keeping_alive: false,
+            call_leg: None,
+            call_keep_alive: None,
+            conversation_links_requested: false,
+            call_links_requested: false,
             acknowledged: false,
             echo_bot_added: false,
             awaiting_answer: false,
@@ -483,8 +539,8 @@ impl CallSession {
         }
     }
 
-    fn join_command(&self) -> Command {
-        let body = match &self.kind {
+    fn join_command(&mut self) -> Command {
+        let mut body = match &self.kind {
             CallKind::Meeting(meeting) => {
                 payload::join(&self.local, &self.callbacks, meeting, self.media.as_ref())
             }
@@ -510,6 +566,11 @@ impl CallSession {
             }
             CallKind::Incoming(_) => unreachable!("incoming calls attach instead"),
         };
+        // `configureEndpointStateForStartOrJoin`: joining muted says so at once.
+        if self.muted && self.media.is_some() {
+            body["endpointState"] = payload::endpoint_state(true, self.endpoint_sequence);
+        }
+        self.announced_mute = Some(self.muted);
         let op = if self.redirects > 0 {
             Op::Redirected(self.redirects)
         } else if matches!(self.kind, CallKind::Outgoing { .. }) {
@@ -555,24 +616,30 @@ impl CallSession {
                 }
             }
         }
-        if let Some(roster) = body.get("roster").or_else(|| body.get("rosterUpdate")) {
-            self.apply_roster(roster);
+        // `processConversationServiceResponse` reads its roster as a full one.
+        if let Some(roster) = body.get("roster") {
+            self.apply_roster(roster, true);
+        } else if let Some(roster) = body.get("rosterUpdate") {
+            self.apply_roster(roster, false);
         } else if body.get("participants").is_some() && body.get("conversationController").is_none()
         {
-            self.apply_roster(body);
-        }
-        if let Some(lobby) = lobby_state(body) {
-            match (&self.phase, lobby) {
-                (Phase::Connecting | Phase::Connected, true) => self.phase = Phase::Lobby,
-                (Phase::Lobby, false) => self.phase = Phase::Connected,
-                _ => {}
-            }
+            self.apply_roster(body, false);
         }
         true
     }
 
-    /// Delta roster: `participants` as an object keyed by MRI or as an array. Unverified shape.
-    fn apply_roster(&mut self, roster: &Value) {
+    /// Delta roster: `participants` as an object keyed by MRI or as an array. A full roster (or a
+    /// `MultiPartyEndpoint` one) also drops whoever it leaves out, like `checkForRemovedParticipants`.
+    fn apply_roster(&mut self, roster: &Value, full: bool) {
+        let sequence = roster.get("sequenceNumber").and_then(Value::as_i64);
+        let full = full || roster.get("type").and_then(Value::as_str) == Some("MultiPartyEndpoint");
+        // `isRosterStaleFromFull`: a delta older than the latest full roster.
+        if !full
+            && let (Some(sequence), Some(last)) = (sequence, self.full_roster_sequence)
+            && sequence < last
+        {
+            return;
+        }
         let in_call = |value: &Value| -> Vec<Value> {
             value
                 .get("endpoints")
@@ -614,7 +681,13 @@ impl CallSession {
             display_name: text(value.get("displayName"))
                 .or_else(|| text(value.pointer("/details/displayName"))),
             role: text(value.get("role")).or_else(|| text(value.get("meetingRole"))),
-            in_lobby: lobby_state(value).unwrap_or(false),
+            in_lobby: value
+                .get("endpoints")
+                .and_then(Value::as_object)
+                .is_some_and(|e| {
+                    let states: Vec<Option<bool>> = e.values().map(endpoint_in_lobby).collect();
+                    states.contains(&Some(true)) && !states.contains(&Some(false))
+                }),
             call_endpoints: value
                 .get("endpoints")
                 .and_then(Value::as_object)
@@ -649,9 +722,13 @@ impl CallSession {
                 .then(|| Recorder::parse(value))
                 .flatten(),
         };
+        let mut listed = std::collections::BTreeSet::new();
         match roster.get("participants") {
             Some(Value::Object(map)) => {
                 for (key, value) in map {
+                    // `fromRoster`: the person is `details.id`, not the key, which can name one of their endpoints.
+                    let id = text(value.pointer("/details/id")).unwrap_or_else(|| key.clone());
+                    listed.insert(id.clone());
                     if let Some(version) = value.get("version").and_then(Value::as_i64) {
                         if self
                             .roster_versions
@@ -662,8 +739,9 @@ impl CallSession {
                         }
                         self.roster_versions.insert(key.clone(), version);
                     }
-                    // `fromRoster`: the person is `details.id`, not the key, which can name one of their endpoints.
-                    let id = text(value.pointer("/details/id")).unwrap_or_else(|| key.clone());
+                    if id.eq_ignore_ascii_case(&self.local.id) {
+                        self.follow_own_endpoint(value);
+                    }
                     // `fromRoster` returns null without a call, lobby, mapped or stream endpoint: not in the call.
                     let present = value.get("endpoints").and_then(Value::as_object).is_none_or(|e| {
                         e.values().any(|e| {
@@ -685,11 +763,62 @@ impl CallSession {
             Some(Value::Array(list)) => {
                 for value in list {
                     if let Some(id) = text(value.get("id")) {
+                        listed.insert(id.clone());
                         self.roster.insert(id.clone(), entry(&id, value));
                     }
                 }
             }
             _ => {}
+        }
+        if full {
+            // `isParticipantRosterStale`: someone seen in a newer delta stays.
+            let versions = &self.roster_versions;
+            self.roster.retain(|id, _| {
+                listed.contains(id)
+                    || versions
+                        .get(id)
+                        .is_some_and(|version| sequence.is_some_and(|s| *version > s))
+            });
+            if sequence.is_some() {
+                self.full_roster_sequence = sequence;
+            }
+        }
+    }
+
+    /// Our own endpoint in the roster: lobby admission, and the mute the service imposes (`handleSelfServerMutedState`).
+    fn follow_own_endpoint(&mut self, value: &Value) {
+        let Some(endpoint) = value
+            .get("endpoints")
+            .and_then(Value::as_object)
+            .and_then(|e| {
+                e.iter()
+                    .find(|(id, _)| id.eq_ignore_ascii_case(&self.local.endpoint_id))
+            })
+            .map(|(_, endpoint)| endpoint)
+        else {
+            return;
+        };
+        match (&self.phase, endpoint_in_lobby(endpoint)) {
+            (Phase::Connecting | Phase::Connected, Some(true)) => self.phase = Phase::Lobby,
+            (Phase::Lobby, Some(false)) => self.phase = Phase::Connected,
+            _ => {}
+        }
+        let audio: Vec<&Value> = ["call", "lobby"]
+            .iter()
+            .filter_map(|k| endpoint.pointer(&format!("/{k}/mediaStreams")))
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter(|m| {
+                matches!(
+                    m.get("type").and_then(Value::as_str),
+                    Some("audio" | "audio-teleconferencing")
+                )
+            })
+            .collect();
+        if !audio.is_empty() {
+            self.server_muted = audio
+                .iter()
+                .any(|m| m.get("serverMuted").and_then(Value::as_bool) == Some(true));
         }
     }
 
@@ -702,10 +831,8 @@ impl CallSession {
                 CallKind::Incoming(call) => {
                     let controller = call.conversation_controller.clone().unwrap_or_default();
                     let body = payload::attach(&self.local, &self.callbacks, &controller, true);
-                    vec![
-                        Self::http(Op::Attach, Method::POST, call.attach.clone(), body),
-                        Command::Timer(Timer::Establish, INCOMING_TIMEOUT),
-                    ]
+                    let attach = Self::http(Op::Attach, Method::POST, call.attach.clone(), body);
+                    vec![attach, self.arm_establishment(INCOMING_TIMEOUT)]
                 }
                 CallKind::Outgoing { .. } | CallKind::EchoTest { .. } if self.media.is_none() => {
                     self.end(EndReason::local(410, "NoLocalMedia"))
@@ -713,14 +840,14 @@ impl CallSession {
                 _ => {
                     let mut commands = vec![self.join_command()];
                     if !self.subscribed() {
-                        commands.push(Command::Timer(Timer::Establish, ESTABLISH_TIMEOUT));
+                        commands.push(self.arm_establishment(ESTABLISH_TIMEOUT));
                     }
                     commands
                 }
             },
             Input::Response(op, result) => self.response(op, result),
             Input::Callback { scope, name, body } => self.callback(scope, &name, body),
-            Input::Hangup => self.hang_up(EndReason::local(0, "LocalUserEnded")),
+            Input::Hangup => self.hang_up(EndReason::local(0, LOCAL_USER_INITIATED)),
             Input::Renegotiate(media) => match self.link("mediaRenegotiation").map(str::to_owned) {
                 Some(url) if self.phase == Phase::Connected => {
                     self.renegotiations += 1;
@@ -741,7 +868,13 @@ impl CallSession {
             },
             Input::Rebase { surl, session } => {
                 self.callbacks = Callbacks::new(&surl, &session, &self.id);
-                self.keep_alive().into_iter().collect()
+                // `updateConversationLinks` and `updateKeepAliveUrl`, or as soon as their links are known.
+                let mut commands: Vec<Command> = self.keep_alive().into_iter().collect();
+                self.conversation_links_requested = commands.is_empty();
+                let call_links = self.call_keep_alive_request(true);
+                self.call_links_requested = call_links.is_none();
+                commands.extend(call_links);
+                commands
             }
             Input::Accept(media) => match self.link("accept").map(str::to_owned) {
                 Some(url) if self.phase == Phase::Notified => {
@@ -764,34 +897,207 @@ impl CallSession {
                 }
                 _ => self.end(EndReason::local(603, "Declined")),
             },
-            Input::SetMuted(muted) => {
-                let name = if muted { "mute" } else { "unmute" };
-                self.muted = muted;
-                match self.link(name).map(str::to_owned) {
-                    Some(url) => vec![Self::http(
-                        Op::Mute(muted),
-                        Method::POST,
-                        url,
-                        payload::mute(&self.local, muted),
-                    )],
-                    None => Vec::new(),
-                }
-            }
+            Input::SetMuted(muted) => self.set_muted(muted),
             Input::StartRecording(request) => self.start_recording(request),
             Input::StopRecording => self.stop_recording(),
-            Input::Timeout(Timer::Establish) => match self.phase {
-                // Nobody answered here: a missed call, the caller's side times out on its own.
-                Phase::Notified => self.end(EndReason::local(0, MISSED)),
-                Phase::Connecting | Phase::Ringing => {
-                    self.hang_up(EndReason::local(408, "Timeout"))
+            Input::Timeout(Timer::Establish) => {
+                self.establish_timers = self.establish_timers.saturating_sub(1);
+                // Stopped, or restarted since: a later timer decides.
+                if !self.establishing || self.establish_timers > 0 {
+                    return Vec::new();
                 }
-                _ => Vec::new(),
-            },
-            Input::Timeout(Timer::KeepAlive) => {
-                let mut commands: Vec<Command> = self.keep_alive().into_iter().collect();
-                commands.push(Command::Timer(Timer::KeepAlive, KEEP_ALIVE));
-                commands
+                match self.phase {
+                    // Nobody answered here: a missed call, the caller's side times out on its own.
+                    Phase::Notified => self.end(EndReason::local(0, MISSED)),
+                    Phase::Connecting | Phase::Ringing => self.hang_up(EndReason {
+                        sub_code: ESTABLISHMENT_TIMEOUT_SUB_CODE,
+                        ..EndReason::local(408, ESTABLISHMENT_TIMEOUT)
+                    }),
+                    _ => Vec::new(),
+                }
             }
+            Input::Timeout(Timer::KeepAlive) => match self.keep_alive() {
+                Some(command) => vec![command, Command::Timer(Timer::KeepAlive, KEEP_ALIVE)],
+                None => {
+                    self.keeping_alive = false;
+                    Vec::new()
+                }
+            },
+            Input::Timeout(Timer::CallKeepAlive) => {
+                self.call_keep_alive_request(false).into_iter().collect()
+            }
+        }
+    }
+
+    /// Starts (or restarts) the wait for the call to be established; earlier timers no longer count.
+    fn arm_establishment(&mut self, delay: Duration) -> Command {
+        self.establishing = true;
+        self.establish_timers += 1;
+        Command::Timer(Timer::Establish, delay)
+    }
+
+    /// `resetCallEstablishmentTimeout`: the other side rings, the wait starts over (longer for a 1:1 call to a number).
+    fn restart_establishment(&mut self) -> Vec<Command> {
+        if !self.establishing {
+            return Vec::new();
+        }
+        let pstn = matches!(&self.kind, CallKind::Outgoing { to, .. } if to.len() == 1 && to[0].id.starts_with("4:"));
+        let delay = if pstn {
+            PSTN_ESTABLISH_TIMEOUT
+        } else {
+            ESTABLISH_TIMEOUT
+        };
+        vec![self.arm_establishment(delay)]
+    }
+
+    /// Once the join (or attach) is answered: keep-alive, then what was asked meanwhile (`startOrJoinConvResponseReceived`).
+    fn conversation_joined(&mut self) -> Vec<Command> {
+        self.joined = true;
+        let mut commands = Vec::new();
+        if !self.keeping_alive {
+            self.keeping_alive = true;
+            commands.push(Command::Timer(Timer::KeepAlive, KEEP_ALIVE));
+        }
+        if self.conversation_links_requested {
+            self.conversation_links_requested = false;
+            commands.extend(self.keep_alive());
+        }
+        commands.extend(self.follow_server_mute());
+        commands.extend(self.update_endpoint_state());
+        commands
+    }
+
+    /// `muteUnmute`: mute here and tell the service; while it mutes us, ask it to lift the mute instead.
+    fn set_muted(&mut self, muted: bool) -> Vec<Command> {
+        if !muted && self.server_muted && self.phase != Phase::Lobby {
+            self.unmute_requested = true;
+            return match self.link("unmute").map(str::to_owned) {
+                Some(url) => vec![Self::http(
+                    Op::Unmute,
+                    Method::POST,
+                    url,
+                    payload::unmute(&self.local),
+                )],
+                None => Vec::new(),
+            };
+        }
+        self.muted = muted;
+        self.muted_by_server = false;
+        self.unmute_requested = false;
+        let mut commands = vec![Command::LocalMute(muted)];
+        commands.extend(self.update_endpoint_state());
+        commands
+    }
+
+    /// `updateEndpointState` with our microphone state, once the join is answered and when it changed.
+    fn update_endpoint_state(&mut self) -> Vec<Command> {
+        if !self.joined || self.announced_mute == Some(self.muted) {
+            return Vec::new();
+        }
+        let Some(url) = self.link("updateEndpointState").map(str::to_owned) else {
+            return Vec::new();
+        };
+        self.endpoint_sequence += 1;
+        self.announced_mute = Some(self.muted);
+        let state = payload::endpoint_state(self.muted, self.endpoint_sequence);
+        vec![Self::http(
+            Op::EndpointState,
+            Method::POST,
+            url,
+            payload::update_endpoint_state(&self.local, state),
+        )]
+    }
+
+    /// `handleServerMutedState`: follow the service muting us, and lifting it when it muted us or we asked.
+    fn follow_server_mute(&mut self) -> Vec<Command> {
+        if self.server_muted && !self.muted {
+            self.muted = true;
+            self.muted_by_server = true;
+            return vec![Command::LocalMute(true)];
+        }
+        if self.server_muted || !(self.muted_by_server || self.unmute_requested) {
+            return Vec::new();
+        }
+        let asked = self.unmute_requested;
+        self.muted = false;
+        self.muted_by_server = false;
+        self.unmute_requested = false;
+        let mut commands = vec![Command::LocalMute(false)];
+        if asked {
+            commands.extend(self.update_endpoint_state());
+        }
+        commands
+    }
+
+    /// `handleSelfUnmuteUpdatedInfo`: the answer to our unmute request may already lift the mute.
+    fn unmute_answered(&mut self, body: &Value) -> Vec<Command> {
+        let mine = body
+            .get("info")
+            .and_then(Value::as_object)
+            .and_then(|info| {
+                info.iter()
+                    .find(|(id, _)| id.eq_ignore_ascii_case(&self.local.id))
+            })
+            .and_then(|(_, legs)| legs.as_array());
+        let lifted = mine.into_iter().flatten().any(|leg| {
+            text(leg.get("participantId")).as_deref() == Some(self.local.participant_id.as_str())
+                && leg.get("reason").and_then(Value::as_str) == Some("success")
+        });
+        if lifted {
+            self.server_muted = false;
+        }
+        self.follow_server_mute()
+    }
+
+    /// `sendToKeepAliveUrl` on the call leg; `links` also moves its callbacks (`updateKeepAliveUrl`).
+    fn call_keep_alive_request(&self, links: bool) -> Option<Command> {
+        let url = self.call_leg.clone()?;
+        if !links && self.call_keep_alive.is_none() {
+            return None;
+        }
+        Some(Self::http(
+            Op::CallKeepAlive(links),
+            Method::POST,
+            url,
+            payload::call_participant_update(&self.callbacks, links),
+        ))
+    }
+
+    /// The call leg is accepted: establishment ends, its keep-alive starts (`scheduleKeepAlives`).
+    fn leg_accepted(&mut self, acceptance: Option<&Value>) -> Vec<Command> {
+        self.establishing = false;
+        let Some(acceptance) = acceptance.filter(|_| self.call_leg.is_none()) else {
+            return Vec::new();
+        };
+        self.call_leg = text(acceptance.pointer("/links/callLeg"));
+        self.call_keep_alive = acceptance
+            .get("callKeepAliveInterval")
+            .and_then(Value::as_f64)
+            .filter(|seconds| *seconds > 0.0)
+            .map(|seconds| Duration::from_secs_f64(seconds * 0.9));
+        let mut commands: Vec<Command> = self
+            .call_keep_alive
+            .map(|delay| Command::Timer(Timer::CallKeepAlive, delay))
+            .into_iter()
+            .collect();
+        if self.call_links_requested {
+            let update = self.call_keep_alive_request(true);
+            self.call_links_requested = update.is_none();
+            commands.extend(update);
+        }
+        commands
+    }
+
+    /// `handleTransferRequested`: following a transfer or a park is not supported, so it fails at once.
+    fn refuse_transfer(&self, transfer: &Value) -> Vec<Command> {
+        match text(transfer.pointer("/links/transferCompletion")) {
+            Some(url) => vec![Self::http(
+                Op::TransferCompletion,
+                Method::POST,
+                url,
+                payload::transfer_completion(TRANSFER_UNSUPPORTED),
+            )],
+            None => Vec::new(),
         }
     }
 
@@ -810,7 +1116,7 @@ impl CallSession {
     fn left(&mut self) -> EndReason {
         self.leaving
             .take()
-            .unwrap_or_else(|| EndReason::local(0, "LocalUserEnded"))
+            .unwrap_or_else(|| EndReason::local(0, LOCAL_USER_INITIATED))
     }
 
     /// `callAcceptanceAcknowledgement`, once, when the service hands its link.
@@ -844,7 +1150,12 @@ impl CallSession {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             self.mixed = from_mixer;
-            if from_mixer
+            let controller = body
+                .pointer("/callAcceptance/controllerName")
+                .and_then(Value::as_str);
+            if controller == Some(LOBBY_CONTROLLER) {
+                self.phase = Phase::Lobby;
+            } else if from_mixer
                 && matches!(self.kind, CallKind::Outgoing { .. })
                 && !self.someone_called_answered()
             {
@@ -854,7 +1165,9 @@ impl CallSession {
                 self.phase = Phase::Connected;
             }
         }
-        let mut commands = self.acknowledge(body);
+        // `processCallAcceptance` stops the establishment timer, even while the people called still ring.
+        let mut commands = self.leg_accepted(body.get("callAcceptance"));
+        commands.extend(self.acknowledge(body));
         if let Some(blob) = text(body.pointer("/callAcceptance/mediaContent/blob")) {
             self.negotiated(&blob);
             commands.push(Command::RemoteMedia(blob));
@@ -863,6 +1176,24 @@ impl CallSession {
         commands.extend(self.remove_other_devices());
         commands.extend(self.request_videos());
         commands
+    }
+
+    /// `internalHandleCallAcceptanceAck` of an incoming call, inlined in the accept answer or pushed.
+    fn acceptance_acknowledged(&mut self, body: &Value) -> Vec<Command> {
+        self.apply(body);
+        let Some(ack) = body.get("callAcceptanceAcknowledgement") else {
+            return Vec::new();
+        };
+        if self.phase != Phase::Connecting {
+            return Vec::new();
+        }
+        let lobby = ack.get("controllerName").and_then(Value::as_str) == Some(LOBBY_CONTROLLER);
+        self.phase = if lobby {
+            Phase::Lobby
+        } else {
+            Phase::Connected
+        };
+        self.leg_accepted(Some(ack))
     }
 
     /// Like `addParticipantService`, waits for the call to connect: after a 201 the command links may not work yet.
@@ -1254,7 +1585,7 @@ impl CallSession {
                 if self.subscribed() && self.phase == Phase::Connecting {
                     self.phase = Phase::Connected;
                 }
-                let mut commands = vec![Command::Timer(Timer::KeepAlive, KEEP_ALIVE)];
+                let mut commands = self.conversation_joined();
                 commands.extend(self.add_echo_bot_when_connected());
                 commands
             }
@@ -1313,18 +1644,11 @@ impl CallSession {
                         payload::ringing(&self.local),
                     ));
                 }
+                commands.extend(self.conversation_joined());
                 commands
             }
             (Op::Attach, Err(status)) => self.end(EndReason::local(status, "AttachFailed")),
-            (Op::Accept, Ok(body)) => {
-                self.apply(&body);
-                if body.get("callAcceptanceAcknowledgement").is_some()
-                    && self.phase == Phase::Connecting
-                {
-                    self.phase = Phase::Connected;
-                }
-                Vec::new()
-            }
+            (Op::Accept, Ok(body)) => self.acceptance_acknowledged(&body),
             (Op::Accept, Err(status)) => self.end(EndReason::local(status, "AcceptFailed")),
             (Op::Renegotiate | Op::MediaAnswer, Ok(body)) => {
                 self.apply(&body);
@@ -1361,15 +1685,35 @@ impl CallSession {
                 // Whatever the server answered, the call is over on this side.
                 self.end(reason)
             }
-            (Op::Mute(muted), Err(_)) => {
-                self.muted = !muted;
+            (Op::EndpointState, Ok(_)) => Vec::new(),
+            // The service may not know our state: the next change tells it again.
+            (Op::EndpointState, Err(_)) => {
+                self.announced_mute = None;
                 Vec::new()
             }
-            (Op::Mute(_) | Op::KeepAlive, Ok(body)) => {
+            (Op::Unmute, Ok(body)) => self.unmute_answered(&body),
+            (Op::Unmute, Err(_)) => Vec::new(),
+            (Op::KeepAlive, Ok(body)) => {
                 self.apply(&body);
+                self.follow_server_mute()
+            }
+            // Like `sendToUpdateConversationLinks`: only a passing failure is worth another try.
+            (Op::KeepAlive, Err(status)) => {
+                if !RETRYABLE.contains(&status) {
+                    self.links.remove("notificationLinks");
+                }
                 Vec::new()
             }
-            (Op::KeepAlive, Err(_)) => Vec::new(),
+            // `restartKeepAliveInterval`: a 404 means the leg is gone, stop renewing it.
+            (Op::CallKeepAlive(_), Err(404)) => {
+                self.call_keep_alive = None;
+                Vec::new()
+            }
+            (Op::CallKeepAlive(links), _) => match self.call_keep_alive {
+                Some(delay) if !links => vec![Command::Timer(Timer::CallKeepAlive, delay)],
+                _ => Vec::new(),
+            },
+            (Op::TransferCompletion, _) => Vec::new(),
             (Op::RecorderInvite, Ok(body)) => {
                 self.apply(&body);
                 self.drive_recording()
@@ -1383,6 +1727,16 @@ impl CallSession {
     }
 
     fn callback(&mut self, scope: Scope, name: &str, body: Value) -> Vec<Command> {
+        // Like `handleIncomingMsgAsync`, the body's kind decides before the URL.
+        if scope == Scope::Call {
+            if let Some(transfer) = body.get("callTransfer") {
+                return self.refuse_transfer(transfer);
+            }
+            if body.get("mediaNegotiationFailure").is_some() {
+                self.apply(&body);
+                return self.offer_rejected(true);
+            }
+        }
         match (scope, name) {
             (Scope::Conversation, "conversationEnd") | (Scope::Call, "end") => {
                 let reason = EndReason::from_body(&body);
@@ -1408,8 +1762,17 @@ impl CallSession {
                     return self.end(reason);
                 }
                 if self.phase == Phase::Notified {
+                    // `acceptedElsewhereBy`: picked up on another device or by someone else, not missed.
+                    let elsewhere = EndReason::end_of(&body)
+                        .get("acceptedElsewhereBy")
+                        .is_some();
+                    let phrase = if elsewhere {
+                        ACCEPTED_ELSEWHERE
+                    } else {
+                        MISSED
+                    };
                     return self.end(EndReason {
-                        phrase: MISSED.into(),
+                        phrase: phrase.into(),
                         ..reason
                     });
                 }
@@ -1432,7 +1795,7 @@ impl CallSession {
                     .get("roster")
                     .or_else(|| body.get("rosterUpdate"))
                     .unwrap_or(&body);
-                self.apply_roster(roster);
+                self.apply_roster(roster, false);
                 // A test call with nobody rung is up once the bot is in.
                 if let CallKind::EchoTest { bot, .. } = &self.kind
                     && self.phase == Phase::Connecting
@@ -1444,21 +1807,22 @@ impl CallSession {
                     self.phase = Phase::Connected;
                 }
                 self.promote_when_answered();
-                let mut commands = self.remove_other_devices();
+                let mut commands = self.follow_server_mute();
+                commands.extend(self.remove_other_devices());
                 commands.extend(self.request_videos());
                 commands.extend(self.drive_recording());
                 commands
             }
             (Scope::Conversation, _) => {
                 self.apply(&body);
-                Vec::new()
+                self.follow_server_mute()
             }
             (Scope::Call, "progress") => {
                 self.apply(&body);
                 if self.phase == Phase::Connecting {
                     self.phase = Phase::Ringing;
                 }
-                Vec::new()
+                self.restart_establishment()
             }
             (Scope::Call, "mediaAnswer") => {
                 self.apply(&body);
@@ -1475,6 +1839,9 @@ impl CallSession {
                     && body
                         .pointer("/mediaAnswer/links/mediaAcknowledgement")
                         .is_none();
+                if provisional {
+                    commands.extend(self.restart_establishment());
+                }
                 commands.extend(blob.map(|blob| {
                     if provisional {
                         Command::RemoteProvisionalMedia(blob)
@@ -1506,13 +1873,7 @@ impl CallSession {
                     _ => Vec::new(),
                 }
             }
-            (Scope::Call, "acknowledgement") => {
-                self.apply(&body);
-                if self.phase == Phase::Connecting {
-                    self.phase = Phase::Connected;
-                }
-                Vec::new()
-            }
+            (Scope::Call, "acknowledgement") => self.acceptance_acknowledged(&body),
             (Scope::Call, "acceptance") => self.accepted(&body),
             (Scope::Call, "mediaRejection") => {
                 self.apply(&body);
@@ -1559,7 +1920,10 @@ mod tests {
         );
         assert_eq!(
             early,
-            [Command::RemoteProvisionalMedia("early-answer".into())]
+            [
+                Command::Timer(Timer::Establish, ESTABLISH_TIMEOUT),
+                Command::RemoteProvisionalMedia("early-answer".into())
+            ]
         );
         assert_eq!(session.phase, Phase::Connecting);
         let body = json!({"callAcceptance": {
@@ -1635,9 +1999,18 @@ mod tests {
         session.handle(Input::Response(
             Op::Join,
             Ok(json!({"conversationController": "https://conv.example/c1", "sequenceNumber": 1,
-                      "links": {"leave": "https://conv.example/c1/leave", "mute": "https://conv.example/c1/mute",
-                                "notificationLinks": "https://conv.example/c1/links"}})),
+                      "links": {"leave": "https://conv.example/c1/leave", "updateEndpointState": "https://conv.example/c1/state",
+                                "unmute": "https://conv.example/c1/unmute", "notificationLinks": "https://conv.example/c1/links"}})),
         ));
+    }
+    /// Our own roster entry, with `endpoint` as our endpoint `ep`.
+    fn own_endpoint(session: &mut CallSession, endpoint: Value) -> Vec<Command> {
+        callback(
+            session,
+            Scope::Conversation,
+            "rosterUpdate",
+            json!({"participants": {"8:orgid:me": {"details": {"id": "8:orgid:me"}, "endpoints": {"ep": endpoint}}}}),
+        )
     }
     fn callback(session: &mut CallSession, scope: Scope, name: &str, body: Value) -> Vec<Command> {
         session.handle(Input::Callback {
@@ -1713,23 +2086,13 @@ mod tests {
         assert!(commands.contains(&Command::Timer(Timer::Establish, ESTABLISH_TIMEOUT)));
         joined(&mut session);
         assert_eq!(session.phase, Phase::Connecting);
-        callback(
-            &mut session,
-            Scope::Conversation,
-            "localParticipantUpdate",
-            json!({"selfParticipant": {"state": "InLobby"}}),
-        );
+        own_endpoint(&mut session, json!({"lobby": {}}));
         assert_eq!(session.phase, Phase::Lobby);
         assert!(
             session.handle(Input::Timeout(Timer::Establish)).is_empty(),
             "waiting in the lobby is fine"
         );
-        callback(
-            &mut session,
-            Scope::Conversation,
-            "localParticipantUpdate",
-            json!({"selfParticipant": {"state": "Connected"}}),
-        );
+        own_endpoint(&mut session, json!({"call": {}}));
         assert_eq!(session.phase, Phase::Connected);
         let commands = callback(
             &mut session,
@@ -1739,14 +2102,6 @@ mod tests {
         );
         assert_eq!(commands, [Command::RemoteMedia("answer".into())]);
 
-        let commands = session.handle(Input::SetMuted(true));
-        assert!(
-            matches!(&commands[0], Command::Http { op: Op::Mute(true), url, .. } if url == "https://conv.example/c1/mute")
-        );
-        assert!(
-            session.handle(Input::SetMuted(false)).is_empty(),
-            "no unmute link"
-        );
 
         let commands = session.handle(Input::Hangup);
         let Command::Http {
@@ -2265,11 +2620,20 @@ mod tests {
             Op::Start,
             Ok(json!({"links": {"leave": "https://conv.example/l"}})),
         ));
-        callback(&mut session, Scope::Call, "progress", json!({}));
+        let commands = callback(&mut session, Scope::Call, "progress", json!({}));
         assert_eq!(session.phase, Phase::Ringing);
+        assert_eq!(
+            commands,
+            [Command::Timer(Timer::Establish, ESTABLISH_TIMEOUT)]
+        );
+        assert!(
+            session.handle(Input::Timeout(Timer::Establish)).is_empty(),
+            "the progress restarted the wait"
+        );
         let commands = session.handle(Input::Timeout(Timer::Establish));
         assert!(
-            matches!(&commands[0], Command::Http { op: Op::Leave, body, .. } if body["callTransactionEnd"]["code"] == 408)
+            matches!(&commands[0], Command::Http { op: Op::Leave, body, .. }
+            if body["callTransactionEnd"]["code"] == 408 && body["callTransactionEnd"]["subCode"] == 4506)
         );
         session.handle(Input::Response(Op::Leave, Ok(Value::Null)));
         assert!(session.ended());
@@ -2743,7 +3107,13 @@ mod tests {
         let commands = session.handle(Input::Response(Op::Attach, Ok(json!({
             "callInvitation": {"mediaContent": {"blob": "offer"},
                 "links": {"callLeg": "https://conv.example/reject", "acceptance": "https://conv.example/accept"}}}))));
-        assert_eq!(commands, [Command::RemoteMedia("offer".into())]);
+        assert_eq!(
+            commands,
+            [
+                Command::RemoteMedia("offer".into()),
+                Command::Timer(Timer::KeepAlive, KEEP_ALIVE)
+            ]
+        );
         let commands = session.handle(Input::Decline);
         assert!(
             matches!(&commands[0], Command::Http { op: Op::Reject, method, body, .. }
@@ -2881,5 +3251,406 @@ mod tests {
             }}}),
         );
         assert_eq!(session.recorder().map(|r| r.state), Some(RecorderState::Active));
+    }
+
+    fn outgoing(to: &[&str]) -> CallSession {
+        let to = to
+            .iter()
+            .map(|id| Target {
+                id: (*id).into(),
+                display_name: None,
+            })
+            .collect();
+        CallSession::new(
+            "c".into(),
+            local(),
+            Callbacks::new("https://t.example/s", "sess", "c"),
+            CallKind::Outgoing {
+                to,
+                chat_thread: None,
+            },
+            Some(Media {
+                video: false,
+                screen: false,
+                content: payload::media_content("offer"),
+            }),
+            "https://conv.example/epconv/".into(),
+        )
+    }
+    fn started(session: &mut CallSession) {
+        session.handle(Input::Begin);
+        session.handle(Input::Response(
+            Op::Start,
+            Ok(json!({"links": {"leave": "https://conv.example/l", "notificationLinks": "https://conv.example/links"}})),
+        ));
+    }
+    fn http_op(commands: &[Command]) -> Vec<&Op> {
+        commands
+            .iter()
+            .filter_map(|c| match c {
+                Command::Http { op, .. } => Some(op),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_call_leg_is_kept_alive_until_it_is_gone() {
+        let mut session = outgoing(&["8:orgid:bob"]);
+        started(&mut session);
+        let commands = callback(
+            &mut session,
+            Scope::Call,
+            "acceptance",
+            json!({"callAcceptance": {"callKeepAliveInterval": 100,
+                "links": {"callLeg": "https://conv.example/leg"}}}),
+        );
+        assert!(commands.contains(&Command::Timer(
+            Timer::CallKeepAlive,
+            Duration::from_secs(90)
+        )));
+        assert_eq!(session.phase, Phase::Connected);
+        assert!(
+            session.handle(Input::Timeout(Timer::Establish)).is_empty(),
+            "the acceptance stopped the establishment timer"
+        );
+        let commands = session.handle(Input::Timeout(Timer::CallKeepAlive));
+        assert_eq!(
+            commands,
+            [Command::Http {
+                op: Op::CallKeepAlive(false),
+                method: Method::POST,
+                url: "https://conv.example/leg".into(),
+                body: json!({"callParticipantUpdate": {}}),
+            }]
+        );
+        assert_eq!(
+            session.handle(Input::Response(Op::CallKeepAlive(false), Err(500))),
+            [Command::Timer(
+                Timer::CallKeepAlive,
+                Duration::from_secs(90)
+            )]
+        );
+        assert!(
+            session
+                .handle(Input::Response(Op::CallKeepAlive(false), Err(404)))
+                .is_empty()
+        );
+        assert!(
+            session
+                .handle(Input::Timeout(Timer::CallKeepAlive))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_answered_incoming_call_keeps_its_leg_alive() {
+        let mut session = incoming();
+        session.handle(Input::Begin);
+        session.handle(Input::Response(
+            Op::Attach,
+            Ok(json!({
+            "callInvitation": {"mediaContent": {"blob": "offer"},
+                "links": {"acceptance": "https://conv.example/accept"}}})),
+        ));
+        session.handle(Input::Accept(Media {
+            video: false,
+            screen: false,
+            content: payload::media_content("answer"),
+        }));
+        let commands = session.handle(Input::Response(
+            Op::Accept,
+            Ok(json!({
+            "callAcceptanceAcknowledgement": {"callKeepAliveInterval": 10,
+                "links": {"callLeg": "https://conv.example/leg"}}})),
+        ));
+        assert_eq!(session.phase, Phase::Connected);
+        assert_eq!(
+            commands,
+            [Command::Timer(Timer::CallKeepAlive, Duration::from_secs(9))]
+        );
+        let commands = callback(
+            &mut session,
+            Scope::Call,
+            "acknowledgement",
+            json!({"callAcceptanceAcknowledgement": {"callKeepAliveInterval": 10}}),
+        );
+        assert!(commands.is_empty(), "a single keep-alive chain");
+    }
+
+    #[test]
+    fn a_reconnection_moves_the_call_leg_callbacks_now_or_on_acceptance() {
+        let mut session = outgoing(&["8:orgid:bob"]);
+        started(&mut session);
+        let commands = session.handle(Input::Rebase {
+            surl: "https://t2.example/s".into(),
+            session: "sess2".into(),
+        });
+        assert_eq!(http_op(&commands), [&Op::KeepAlive]);
+        let commands = callback(
+            &mut session,
+            Scope::Call,
+            "acceptance",
+            json!({"callAcceptance": {"links": {"callLeg": "https://conv.example/leg"}}}),
+        );
+        let Some(Command::Http { body, .. }) = commands.iter().find(|c| {
+            matches!(
+                c,
+                Command::Http {
+                    op: Op::CallKeepAlive(true),
+                    ..
+                }
+            )
+        }) else {
+            panic!("{commands:?}")
+        };
+        assert_eq!(
+            body["callParticipantUpdate"]["links"]["end"],
+            "https://t2.example/s/callAgent/sess2/c/call/end/"
+        );
+        let commands = session.handle(Input::Rebase {
+            surl: "https://t3.example/s".into(),
+            session: "sess3".into(),
+        });
+        assert_eq!(
+            http_op(&commands),
+            [&Op::KeepAlive, &Op::CallKeepAlive(true)]
+        );
+        assert!(
+            session
+                .handle(Input::Response(Op::CallKeepAlive(true), Ok(Value::Null)))
+                .is_empty(),
+            "a links update does not start a keep-alive chain"
+        );
+    }
+
+    #[test]
+    fn the_conversation_keep_alive_runs_once_and_stops_on_a_final_error() {
+        let mut session = meeting(None);
+        let commands = {
+            session.handle(Input::Begin);
+            session.handle(Input::Response(
+                Op::Join,
+                Ok(json!({"links": {"notificationLinks": "https://conv.example/links"}})),
+            ))
+        };
+        assert_eq!(commands, [Command::Timer(Timer::KeepAlive, KEEP_ALIVE)]);
+        let commands = session.handle(Input::Response(Op::Redirected(1), Ok(json!({}))));
+        assert!(commands.is_empty(), "the running timer is enough");
+        session.handle(Input::Response(Op::KeepAlive, Err(503)));
+        assert_eq!(session.handle(Input::Timeout(Timer::KeepAlive)).len(), 2);
+        session.handle(Input::Response(Op::KeepAlive, Err(404)));
+        assert!(session.handle(Input::Timeout(Timer::KeepAlive)).is_empty());
+    }
+
+    #[test]
+    fn muting_goes_through_the_endpoint_state_and_follows_the_service() {
+        let mut session = meeting(Some(Media {
+            video: false,
+            screen: false,
+            content: payload::media_content("offer"),
+        }));
+        session.muted = true;
+        let commands = session.handle(Input::Begin);
+        let Command::Http { body, .. } = &commands[0] else {
+            panic!()
+        };
+        assert_eq!(
+            body["endpointState"],
+            json!({"endpointStateSequenceNumber": 0, "state": {"isMuted": true}})
+        );
+        // A change made before the join answer goes once it arrives.
+        assert_eq!(
+            session.handle(Input::SetMuted(false)),
+            [Command::LocalMute(false)]
+        );
+        let commands = session.handle(Input::Response(
+            Op::Join,
+            Ok(json!({"links": {"updateEndpointState": "https://conv.example/c1/state"}})),
+        ));
+        assert!(
+            commands.iter().any(|c| matches!(c, Command::Http { op: Op::EndpointState, body, .. }
+            if body["endpointState"] == json!({"endpointStateSequenceNumber": 1, "state": {"isMuted": false}})))
+        );
+        joined(&mut session);
+        session.phase = Phase::Connected;
+        let commands = session.handle(Input::SetMuted(true));
+        let [
+            Command::LocalMute(true),
+            Command::Http {
+                op: Op::EndpointState,
+                url,
+                body,
+                ..
+            },
+        ] = commands.as_slice()
+        else {
+            panic!("{commands:?}")
+        };
+        assert_eq!(url, "https://conv.example/c1/state");
+        assert_eq!(body["endpointState"]["endpointStateSequenceNumber"], 2);
+        assert_eq!(body["endpointState"]["state"]["isMuted"], true);
+        session.handle(Input::SetMuted(false));
+
+        let server_muted =
+            json!({"call": {"mediaStreams": [{"type": "audio", "serverMuted": true}]}});
+        assert_eq!(
+            own_endpoint(&mut session, server_muted.clone()),
+            [Command::LocalMute(true)]
+        );
+        assert!(session.muted);
+        let commands = session.handle(Input::SetMuted(false));
+        assert!(
+            matches!(&commands[..], [Command::Http { op: Op::Unmute, url, body, .. }]
+            if url == "https://conv.example/c1/unmute" && body["mediaTypes"] == json!(["audio"]))
+        );
+        assert!(session.muted, "still muted until the service lifts it");
+        let commands = session.handle(Input::Response(
+            Op::Unmute,
+            Ok(json!({"info": {"8:orgid:me": [{"participantId": "p", "reason": "success"}]}})),
+        ));
+        assert_eq!(
+            commands,
+            [Command::LocalMute(false)],
+            "the service already knows we are unmuted"
+        );
+
+        // Muted by the service, then let speak again: the microphone comes back on its own.
+        own_endpoint(&mut session, server_muted);
+        let unmuted = json!({"call": {"mediaStreams": [{"type": "audio", "serverMuted": false}]}});
+        assert_eq!(
+            own_endpoint(&mut session, unmuted),
+            [Command::LocalMute(false)]
+        );
+    }
+
+    #[test]
+    fn a_lobby_controller_or_lobby_endpoint_waits_in_the_lobby() {
+        let mut session = outgoing(&["8:orgid:bob"]);
+        started(&mut session);
+        callback(
+            &mut session,
+            Scope::Call,
+            "acceptance",
+            json!({"callAcceptance": {"controllerName": "lobby"}}),
+        );
+        assert_eq!(session.phase, Phase::Lobby);
+        own_endpoint(&mut session, json!({"call": {}}));
+        assert_eq!(session.phase, Phase::Connected);
+        callback(
+            &mut session,
+            Scope::Conversation,
+            "rosterUpdate",
+            json!({"participants": {"8:orgid:g": {"endpoints": {"e": {"lobby": {}}}}}}),
+        );
+        assert!(session.roster["8:orgid:g"].in_lobby);
+        assert_eq!(session.phase, Phase::Connected, "someone else in the lobby");
+    }
+
+    #[test]
+    fn a_ringing_number_waits_longer_and_only_the_latest_timer_counts() {
+        let mut session = outgoing(&["4:+33123456789"]);
+        started(&mut session);
+        assert_eq!(
+            callback(&mut session, Scope::Call, "progress", json!({})),
+            [Command::Timer(Timer::Establish, PSTN_ESTABLISH_TIMEOUT)]
+        );
+        let mut group = outgoing(&["8:orgid:a", "8:orgid:b"]);
+        started(&mut group);
+        assert_eq!(
+            callback(&mut group, Scope::Call, "progress", json!({})),
+            [Command::Timer(Timer::Establish, ESTABLISH_TIMEOUT)]
+        );
+        // The mixer accepts while the people called still ring: no more establishment timeout.
+        callback(
+            &mut group,
+            Scope::Call,
+            "acceptance",
+            json!({"callAcceptance": {"mediaContent": {"fromMixer": true}}}),
+        );
+        assert_eq!(group.phase, Phase::Ringing);
+        group.handle(Input::Timeout(Timer::Establish));
+        assert!(group.handle(Input::Timeout(Timer::Establish)).is_empty());
+        assert_eq!(group.phase, Phase::Ringing);
+    }
+
+    #[test]
+    fn transfers_are_refused_and_negotiation_failures_retry_whatever_the_url() {
+        let mut session = outgoing(&["8:orgid:bob"]);
+        started(&mut session);
+        let commands = callback(
+            &mut session,
+            Scope::Call,
+            "transfer",
+            json!({"callTransfer": {"target": {"id": "8:orgid:carol"},
+                "links": {"transferCompletion": "https://conv.example/done"}}}),
+        );
+        assert_eq!(
+            commands,
+            [Command::Http {
+                op: Op::TransferCompletion,
+                method: Method::POST,
+                url: "https://conv.example/done".into(),
+                body: json!({"transferCompletion": {"code": 409}}),
+            }]
+        );
+        session.handle(Input::Response(
+            Op::Start,
+            Ok(json!({"links": {"mediaRenegotiation": "https://conv.example/reneg"}})),
+        ));
+        callback(&mut session, Scope::Call, "acceptance", json!({}));
+        session.handle(Input::Renegotiate(Media {
+            video: true,
+            screen: false,
+            content: payload::media_content("camera"),
+        }));
+        let commands = callback(
+            &mut session,
+            Scope::Call,
+            "unknown",
+            json!({"mediaNegotiationFailure": {"code": 488}}),
+        );
+        assert_eq!(commands, [Command::LocalOfferRejected { retry: true }]);
+    }
+
+    #[test]
+    fn a_full_roster_drops_whoever_it_leaves_out() {
+        let mut session = meeting(None);
+        joined(&mut session);
+        callback(
+            &mut session,
+            Scope::Conversation,
+            "rosterUpdate",
+            json!({"participants": {"8:orgid:a": {"displayName": "A"}, "8:orgid:b": {"displayName": "B"}}}),
+        );
+        session.handle(Input::Response(
+            Op::KeepAlive,
+            Ok(json!({"roster": {"sequenceNumber": 5, "participants": {"8:orgid:a": {"displayName": "A"}}}})),
+        ));
+        assert_eq!(session.roster.keys().collect::<Vec<_>>(), ["8:orgid:a"]);
+        callback(
+            &mut session,
+            Scope::Conversation,
+            "rosterUpdate",
+            json!({"sequenceNumber": 4, "participants": {"8:orgid:b": {"displayName": "B"}}}),
+        );
+        assert!(
+            !session.roster.contains_key("8:orgid:b"),
+            "older than the full roster"
+        );
+    }
+
+    #[test]
+    fn an_incoming_call_answered_elsewhere_is_not_missed() {
+        let mut session = incoming();
+        session.handle(Input::Begin);
+        callback(
+            &mut session,
+            Scope::Call,
+            "end",
+            json!({"callEnd": {"code": 0, "subCode": 0, "phrase": "AcceptedElsewhere",
+                "acceptedElsewhereBy": {"id": "8:orgid:me"}}}),
+        );
+        assert!(matches!(&session.phase, Phase::Ended(r) if r.phrase == ACCEPTED_ELSEWHERE));
     }
 }

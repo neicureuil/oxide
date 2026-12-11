@@ -70,7 +70,55 @@ impl Callbacks {
             "end": self.url("/call/end/"),
         })
     }
+
+    /// `getClientUrls`: where the mixer sends its video requests and speaker sources.
+    fn media_controller_links(&self) -> Value {
+        json!({
+            "controlVideoStreaming": self.url("/call/controlVideoStreaming/"),
+            "csrcInfo": self.url("/call/csrcInfo/"),
+        })
+    }
+
+    /// Every call callback, keyed like `fw`: by the path's second-to-last segment (`call` for the slash-less one).
+    fn every_call_link(&self) -> Value {
+        let links = CALL_PATHS.iter().map(|path| {
+            let segments: Vec<&str> = path.split('/').collect();
+            (
+                segments[segments.len() - 2].to_owned(),
+                json!(self.url(path)),
+            )
+        });
+        Value::Object(links.collect())
+    }
 }
+
+/// The call callback paths of the web client (`uw`), in its order.
+const CALL_PATHS: [&str; 24] = [
+    "/call/mediaAcknowledgement/",
+    "/call/rejection/",
+    "/call/acknowledgement/",
+    "/call/mediaRenegotiation/",
+    "/call/replacement/",
+    "/call/progress/",
+    "/call/mediaAnswer/",
+    "/call/newMediaOffer/",
+    "/call/redirection/",
+    "/call/balanceUpdate/",
+    "/call/acceptance/",
+    "/call/controlVideoStreaming/",
+    "/call/dominantSpeakerInfo/",
+    "/call/csrcInfo/",
+    "/call/end/",
+    "/call/retargetCompletion/",
+    "/call/transfer/",
+    "/call/transferAcceptance/",
+    "/call/transferCompletion/",
+    "/call/holdCompletion/",
+    "/call/resumeCompletion/",
+    "/call/updateMediaDescriptions",
+    "/call/monitorCompletion/",
+    "/call/updateCallStateCompletion/",
+];
 
 /// `{contentType:"application/sdp-ngc-1.0", blob}`.
 pub fn media_content(blob: &str) -> Value {
@@ -114,10 +162,7 @@ fn call_invitation(callbacks: &Callbacks, media: &Media) -> Value {
         "transferor": null,
         "links": callbacks.call_links(),
         "callModalities": modalities(media),
-        "clientContentForMediaController": {
-            "controlVideoStreaming": callbacks.url("/call/controlVideoStreaming/"),
-            "csrcInfo": callbacks.url("/call/csrcInfo/"),
-        },
+        "clientContentForMediaController": callbacks.media_controller_links(),
         "mediaContent": media.content,
     })
 }
@@ -262,6 +307,7 @@ pub fn accept(local: &Local, callbacks: &Callbacks, media: &Media) -> Value {
         "endpointCapabilities": ENDPOINT_CAPABILITIES,
         "clientEndpointCapabilities": null,
         "links": acceptance_links(callbacks),
+        "clientContentForMediaController": callbacks.media_controller_links(),
         "mediaContent": media.content,
         "callKeepAliveInterval": null,
     }})
@@ -333,7 +379,7 @@ pub fn leave(local: &Local) -> Value {
     json!({
         "participants": {"from": local.from()},
         "conversationTransactionEnd": {"reason": "noError", "code": 0, "phrase": "ConversationEndNoModality"},
-        "callTransactionEnd": call_end(0, 0, "LocalUserEnded"),
+        "callTransactionEnd": call_end(0, 0, "CallEndReasonLocalUserInitiated"),
     })
 }
 
@@ -382,13 +428,35 @@ pub fn source_request(
     }}})
 }
 
-/// Muting or unmuting oneself.
-pub fn mute(local: &Local, muted: bool) -> Value {
-    if muted {
-        json!({"from": local.from(), "scope": "Myself", "mediaTypes": ["audio"]})
-    } else {
-        json!({"from": local.from(), "mediaTypes": ["audio"]})
+/// `endpointState` of our microphone, as `updateEndpointState` and joins carry it.
+pub fn endpoint_state(muted: bool, sequence: u64) -> Value {
+    json!({"endpointStateSequenceNumber": sequence, "state": {"isMuted": muted}})
+}
+
+/// `updateEndpointState`: how the web client mutes or unmutes itself.
+pub fn update_endpoint_state(local: &Local, state: Value) -> Value {
+    json!({"from": local.from(), "endpointState": state})
+}
+
+/// Asking the service to lift the mute it imposed (`links.unmute`).
+pub fn unmute(local: &Local) -> Value {
+    json!({"from": local.from(), "mediaTypes": ["audio"]})
+}
+
+/// Call leg keep-alive (`callParticipantUpdate`); `links` also moves every callback after a reconnection.
+pub fn call_participant_update(callbacks: &Callbacks, links: bool) -> Value {
+    if !links {
+        return json!({"callParticipantUpdate": {}});
     }
+    json!({"callParticipantUpdate": {
+        "links": callbacks.every_call_link(),
+        "clientContentForMediaController": callbacks.media_controller_links(),
+    }})
+}
+
+/// Our answer to a transfer we cannot follow: `transferCompletion` with a failure code.
+pub fn transfer_completion(code: u16) -> Value {
+    json!({"transferCompletion": {"code": code}})
 }
 
 /// Renewing the callback links of a conversation (keep-alive every ~45 min).
@@ -605,7 +673,44 @@ mod tests {
         let leave = leave(&local());
         assert_eq!(leave["conversationTransactionEnd"]["reason"], "noError");
         assert_eq!(leave["callTransactionEnd"]["code"], 0);
-        assert_eq!(mute(&local(), true)["scope"], "Myself");
-        assert!(mute(&local(), false).get("scope").is_none());
+        assert_eq!(
+            update_endpoint_state(&local(), endpoint_state(true, 2)),
+            json!({"from": local().from(), "endpointState": {"endpointStateSequenceNumber": 2, "state": {"isMuted": true}}})
+        );
+        assert_eq!(unmute(&local())["mediaTypes"], json!(["audio"]));
+    }
+
+    #[test]
+    fn call_leg_keep_alives_and_acceptance_carry_the_web_client_links() {
+        let callbacks = Callbacks::new("https://t.example/s", "sess", "c");
+        assert_eq!(
+            call_participant_update(&callbacks, false),
+            json!({"callParticipantUpdate": {}})
+        );
+        let update = call_participant_update(&callbacks, true);
+        let links = &update["callParticipantUpdate"]["links"];
+        assert_eq!(links.as_object().unwrap().len(), 24);
+        assert_eq!(
+            links["transferCompletion"],
+            "https://t.example/s/callAgent/sess/c/call/transferCompletion/"
+        );
+        assert_eq!(
+            links["call"],
+            "https://t.example/s/callAgent/sess/c/call/updateMediaDescriptions"
+        );
+        assert!(
+            update["callParticipantUpdate"]["clientContentForMediaController"]["csrcInfo"]
+                .is_string()
+        );
+        let media = Media {
+            video: false,
+            screen: false,
+            content: media_content("v=0"),
+        };
+        let body = accept(&local(), &callbacks, &media);
+        assert_eq!(
+            body["callAcceptance"]["clientContentForMediaController"]["controlVideoStreaming"],
+            "https://t.example/s/callAgent/sess/c/call/controlVideoStreaming/"
+        );
     }
 }

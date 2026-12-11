@@ -876,6 +876,10 @@ impl App {
                         retry,
                     }));
                 }
+                Command::LocalMute(muted) => {
+                    call.muted = muted;
+                    tasks.push(Task::effect(Effect::MediaSetMuted { call_id: id, muted }));
+                }
                 Command::RemoteProvisionalMedia(blob) => {
                     tasks.push(Task::effect(Effect::MediaRemoteProvisionalDescription {
                         call_id: id,
@@ -1351,6 +1355,7 @@ impl App {
                     service,
                 );
                 session.replace_other_devices = call.replace_other_devices;
+                session.muted = call.muted;
                 let Some(active) = self.call.active.as_mut() else {
                     return Task::none();
                 };
@@ -1482,13 +1487,15 @@ impl App {
                 let Some(call) = self.call.active.as_mut().filter(|c| c.ended.is_none()) else {
                     return Task::none();
                 };
+                // The session decides: the service may have muted us and must lift it first.
+                if call.session.is_some() {
+                    return self.step(Input::SetMuted(muted));
+                }
                 call.muted = muted;
-                let effect = Task::effect(Effect::MediaSetMuted {
+                Task::effect(Effect::MediaSetMuted {
                     call_id: call.id.clone(),
                     muted,
-                });
-                // Local mute is enough in a 1:1 call; meetings also learn it server-side.
-                Task::batch([effect, self.step(Input::SetMuted(muted))])
+                })
             }
             CallAction::Dismiss => {
                 if self.call.active.as_ref().is_some_and(|c| c.ended.is_some()) {

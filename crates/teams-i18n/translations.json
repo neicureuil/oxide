@@ -235,6 +235,10 @@
     "fr": "Accès à l’appel refusé.",
     "en": "Access to the call was denied."
   },
+  "calling.session.answered_elsewhere": {
+    "fr": "Appel pris sur un autre appareil ou par quelqu’un d’autre.",
+    "en": "Answered on another device or by someone else."
+  },
   "calling.session.audio_video_connection_failed": {
     "fr": "Échec de la connexion audio/vidéo.",
     "en": "Audio/video connection failed."
