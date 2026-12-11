@@ -52,8 +52,8 @@
     "en": "Invalid authentication header."
   },
   "auth.login.invalid_authz_response": {
-    "fr": "Réponse authz invalide.",
-    "en": "Invalid authz response."
+    "fr": "Réponse authz invalide (clés : {keys}).",
+    "en": "Invalid authz response (keys: {keys})."
   },
   "auth.login.invalid_redirect_url": {
     "fr": "URL de retour invalide.",
@@ -102,6 +102,10 @@
   "auth.login.signing_in_again_opened_a_different": {
     "fr": "La reconnexion a ouvert un autre compte Microsoft. Reconnectez-vous.",
     "en": "Signing in again opened a different Microsoft account. Please sign in again."
+  },
+  "auth.login.teams_authz_forbidden": {
+    "fr": "Teams refuse l’accès à ce compte (authz : HTTP 403{code}). Il n’a peut-être pas de licence Teams : contactez votre administrateur.",
+    "en": "Teams refuses access to this account (authz: HTTP 403{code}). It may have no Teams license: contact your administrator."
   },
   "auth.login.teams_authz_http_please_sign_in": {
     "fr": "Teams authz : HTTP {status}. Reconnectez-vous ; un accès Teams peut être requis.",

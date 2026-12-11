@@ -287,6 +287,10 @@ pub(crate) struct App {
     silent_login: Option<LoginAttempt>,
     /// No new silent attempt before then, after one failed.
     renewal_retry: Option<std::time::Instant>,
+    /// The saved session could not be restored for lack of network: tried again when it comes back.
+    restore_offline: bool,
+    /// Last background renewal check of the tokens.
+    tokens_warmed: Option<std::time::Instant>,
     login_url: Tracked<String, { feeds::SHELL }>,
     callback: Tracked<String, { feeds::SHELL }>,
     signing_in: Tracked<bool, { feeds::SHELL }>,
@@ -523,6 +527,8 @@ impl App {
             window_login: None,
             silent_login: None,
             renewal_retry: None,
+            restore_offline: false,
+            tokens_warmed: None,
             login_url: Tracked::new(String::new()),
             callback: Tracked::new(String::new()),
             signing_in: Tracked::new(false),
@@ -622,12 +628,23 @@ impl App {
                 app.publish_presence_endpoint(),
             ])
         } else {
-            *app.signing_in = true;
-            let generation = app.generation;
-            Task::perform(session::restore(), move |r| {
-                Msg::SessionRestored(generation, r)
-            })
+            app.restore_session()
         }
+    }
+    fn restore_session(&mut self) -> Task<Msg> {
+        *self.signing_in = true;
+        let generation = self.generation;
+        Task::perform(session::restore(), move |r| {
+            Msg::SessionRestored(generation, r)
+        })
+    }
+    /// Like the web client's `DiscoverRetryPolicy` waiting to be online: a launch without network restores once it is back.
+    pub(crate) fn restore_when_online(&mut self) -> Task<Msg> {
+        if !std::mem::take(&mut self.restore_offline) || self.client.is_some() || *self.signing_in {
+            return Task::none();
+        }
+        *self.error = None;
+        self.restore_session()
     }
     /// Back to a signed-out state keeping device settings; the new generation drops earlier work's results.
     fn reset(&mut self) {
@@ -784,6 +801,8 @@ impl App {
             window_login: _,
             silent_login: _,
             renewal_retry: _,
+            restore_offline: _,
+            tokens_warmed: _,
             login_url,
             callback,
             signing_in,
@@ -980,6 +999,20 @@ impl App {
         self.renewal_retry = Some(now + RETRY);
         self.renew_silently()
     }
+    /// The web client's `keepTokenActive`: tokens about to expire are renewed in the background, not by the next request.
+    fn warm_tokens(&mut self) -> Task<Msg> {
+        const EVERY: Duration = Duration::from_secs(5 * 60);
+        let Some(auth) = self.saved_auth.clone().filter(|_| self.client.is_some()) else {
+            return Task::none();
+        };
+        if self.tokens_warmed.is_some_and(|at| at.elapsed() < EVERY) {
+            return Task::none();
+        }
+        self.tokens_warmed = Some(std::time::Instant::now());
+        Task::subscribe(move |_| async move {
+            let _ = auth.warm().await;
+        })
+    }
     fn silent_returned(&mut self, callback: String) -> Task<Msg> {
         let Some(login) = self.silent_login.take() else {
             return Task::none();
@@ -1038,6 +1071,7 @@ impl App {
         let active = self.notifications.active;
         Task::batch([
             renewal,
+            self.warm_tokens(),
             self.presence_heartbeat(active),
             self.load_presence(),
             self.refresh_views(foreground),
@@ -1352,6 +1386,11 @@ impl App {
                     Err(CoreError::SessionExpired(_)) => {
                         *self.signing_in = true;
                         self.renew_silently()
+                    }
+                    Err(e) if e.is_offline() => {
+                        self.restore_offline = true;
+                        *self.error = Some(e.into());
+                        Task::none()
                     }
                     Err(e) => {
                         *self.error = Some(e.into());

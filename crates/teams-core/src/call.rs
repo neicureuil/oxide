@@ -790,7 +790,7 @@ impl App {
             display_name: self.display_name.clone(),
             endpoint_id: self.calls.push.endpoint.clone(),
             participant_id: uuid::Uuid::new_v4().to_string(),
-            language_id: "fr-fr".into(),
+            language_id: teams_i18n::locale().into(),
         }
     }
 
@@ -1475,7 +1475,7 @@ impl App {
                         })
                     })
                     .unwrap_or_else(Task::none);
-                Task::batch([restart, ice])
+                Task::batch([restart, ice, self.restore_when_online()])
             }
             CallAction::Hangup => self.hang_up(),
             CallAction::SetMuted { muted } => {

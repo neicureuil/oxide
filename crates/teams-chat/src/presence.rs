@@ -267,7 +267,7 @@ impl<A: Authenticator> ChatClient<A> {
             headers.insert("x-ms-client-type", HeaderValue::from_static("web"));
             headers.insert(
                 "x-ms-client-version",
-                HeaderValue::from_static(teams_auth::CLIENT_BUILD),
+                HeaderValue::from_str(&teams_auth::client_version()).unwrap(),
             );
             headers.insert(
                 "x-ms-session-id",

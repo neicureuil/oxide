@@ -22,7 +22,7 @@ pub struct RealtimeConfig {
     pub endpoint_id: String,
     /// `cor_id`: one UUID per app session.
     pub session_id: String,
-    /// `<platformId>/<build>`, e.g. [`teams_auth::CLIENT_VERSION`].
+    /// `<platformId>/<build>`, e.g. [`teams_auth::client_version`].
     pub client_version: String,
     /// `ua` of the `tc` client info.
     pub user_agent: String,
@@ -67,7 +67,7 @@ impl RealtimeConfig {
             template_key: "SkypeSpacesWeb_2.6".into(),
             endpoint_id,
             session_id,
-            client_version: teams_auth::CLIENT_VERSION.into(),
+            client_version: teams_auth::client_version(),
             user_agent: "TeamsCDL".into(),
             platform: "Chrome".into(),
             // Callbacks arrive under `/callAgent/`; the incoming-call path is unverified, so accept everything.
@@ -85,7 +85,7 @@ impl RealtimeConfig {
             template_key: "TeamsCDLWebWorker_2.6".into(),
             endpoint_id,
             session_id,
-            client_version: teams_auth::CLIENT_VERSION.into(),
+            client_version: teams_auth::client_version(),
             user_agent: "TeamsCDL".into(),
             platform: "Chrome".into(),
             paths: vec!["/messaging".into()],

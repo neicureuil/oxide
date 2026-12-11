@@ -63,6 +63,8 @@ impl From<AuthError> for CoreError {
         let message = error.to_string();
         if expired(&error) {
             Self::SessionExpired(message)
+        } else if matches!(error, AuthError::Unreachable(_)) {
+            Self::Offline(message)
         } else {
             Self::Other(message)
         }
@@ -119,6 +121,7 @@ mod tests {
             CoreError::from(AuthError::Failed("x".into())),
             CoreError::Other(_)
         ));
+        assert!(CoreError::from(AuthError::Unreachable("x".into())).is_offline());
     }
 
     #[tokio::test]

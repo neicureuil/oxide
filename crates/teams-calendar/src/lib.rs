@@ -275,9 +275,12 @@ impl<A: Authenticator> CalendarClient<A> {
                 headers.insert("x-ms-client-type", HeaderValue::from_static("web"));
                 headers.insert(
                     "x-ms-client-version",
-                    HeaderValue::from_static(teams_auth::CLIENT_VERSION),
+                    HeaderValue::from_str(&teams_auth::client_version()).unwrap(),
                 );
-                headers.insert("x-client-ui-language", HeaderValue::from_static("fr-FR"));
+                headers.insert(
+                    "x-client-ui-language",
+                    HeaderValue::from_static(teams_i18n::locale()),
+                );
             },
         )
         .await?;

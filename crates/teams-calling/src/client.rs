@@ -180,7 +180,7 @@ impl<A: Authenticator> ConversationClient<A> {
         ));
         let client = format!(
             "TeamsRust/{}/TsCallingVersion={TS_CALLING_VERSION}",
-            teams_auth::CLIENT_VERSION
+            teams_auth::client_version()
         );
         for attempt in 0..2 {
             let mut headers = HeaderMap::new();

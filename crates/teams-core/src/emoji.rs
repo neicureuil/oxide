@@ -133,13 +133,7 @@ pub fn set_cache_dir(path: PathBuf) {
     let _ = CACHE_DIR.set(path);
 }
 /// The manifest of the app's language.
-pub(crate) fn locale() -> &'static str {
-    if teams_i18n::english() {
-        "en-us"
-    } else {
-        "fr-fr"
-    }
-}
+pub(crate) use teams_i18n::locale;
 fn current() -> Option<Arc<Catalog>> {
     #[cfg(test)]
     tests::install_fixture();

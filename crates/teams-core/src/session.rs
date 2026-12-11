@@ -253,6 +253,10 @@ pub async fn restore() -> Result<Option<Arc<TeamsAuthenticator>>, crate::error::
                     t("core.session.your_microsoft_session_has_expired_please").into(),
                 ))
             }
+            Err(e @ AuthError::Unreachable(_)) => Err(CoreError::Offline(tf!(
+                "core.session.could_not_restore_the_session",
+                error = e
+            ))),
             Err(e) => Err(tf!("core.session.could_not_restore_the_session", error = e).into()),
         }
     }

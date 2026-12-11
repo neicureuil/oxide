@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
+};
 use http::{HeaderMap, HeaderValue};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -31,6 +34,14 @@ const UIS: &str = "https://uis.teams.microsoft.com";
 const CALL_RECORDER: &str = "4580fd1d-e5a3-4f56-9ad1-aab0e3bf8f76";
 /// Token and authz requests are short; fail them sooner than service calls.
 const AUTH_TIMEOUT: Duration = Duration::from_secs(30);
+/// `caeEnabledResources` of the web client's configuration, matched within the resource: tokens asked with the CAE capability.
+const CAE_RESOURCES: [&str; 6] = [SPACES, CSA, OUTLOOK, IC3, "sharepoint", "presence"];
+/// `DiscoverRetryPolicy`: authz is retried 3 times, 1 s doubling up to 30 s, for at most 15 s.
+const AUTHZ_RETRIES: u32 = 3;
+const AUTHZ_RETRY_DELAY: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
+const AUTHZ_RETRY_WINDOW: Duration = Duration::from_secs(15);
+/// `tokenWarmingIntervalInMs`: tokens are renewed in their last 5 minutes rather than when a request finds them stale.
+const TOKEN_WARMING: Duration = Duration::from_secs(5 * 60);
 
 fn failed(message: impl Into<String>) -> AuthError {
     AuthError::Failed(message.into())
@@ -178,6 +189,7 @@ impl LoginAttempt {
                 ("code_verifier", &self.verifier),
                 ("scope", &scope(SPACES)),
             ],
+            None,
         )
         .await?;
         TeamsAuthenticator::from_token(http, self.protocol, token, None).await
@@ -208,6 +220,7 @@ impl TeamsAuthenticator {
                 ("refresh_token", refresh_token),
                 ("scope", &scope(SPACES)),
             ],
+            token_claims(SPACES, None).as_deref(),
         )
         .await?;
         Self::from_token(http, protocol, token, Some(refresh_token)).await
@@ -514,6 +527,14 @@ impl TeamsAuthenticator {
                 return Ok(token.value.clone());
             }
         }
+        self.renew_token_locked(resource, None).await
+    }
+    /// Caller holds `refresh`; asks Microsoft for a new token, with the claims a challenge demanded.
+    async fn renew_token_locked(
+        &self,
+        resource: &str,
+        challenge: Option<&str>,
+    ) -> Result<String, AuthError> {
         let refresh = self
             .session
             .read()
@@ -531,6 +552,7 @@ impl TeamsAuthenticator {
                 ("refresh_token", &refresh),
                 ("scope", &scope(resource)),
             ],
+            token_claims(resource, challenge).as_deref(),
         )
         .await
         .inspect_err(|e| {
@@ -629,12 +651,42 @@ impl TeamsAuthenticator {
             &self.session.read().unwrap().skype_token,
         )
     }
-    /// Renews the token `mode` sends.
-    async fn refresh_mode_locked(&self, mode: ChatMode) -> Result<(), AuthError> {
-        match mode.resource() {
-            Some(resource) => self.access_token_locked(resource, true).await.map(drop),
-            None => self.ensure_skype_locked(true).await,
+    /// AAD resource of the bearer [`Authenticator::authorize`] sends to `service`; `None` for the Skype token.
+    fn bearer_resource(&self, service: Service) -> Result<Option<String>, AuthError> {
+        let resource = match service {
+            Service::ChatService => self.chat_mode().resource(),
+            Service::TeamsAndChannels | Service::Csa => Some(CSA),
+            Service::Ams | Service::UrlPreview => Some(IC3),
+            Service::UnifiedPresence => return self.presence_resource().map(Some),
+            Service::Calendar | Service::ProfileImages | Service::MiddleTier => Some(SPACES),
+            Service::Outlook | Service::Substrate => Some(OUTLOOK),
+            Service::SubstrateSearch => Some(OUTLOOK_SEARCH),
+            Service::Uis => Some(UIS),
+            Service::CallRecorder => Some(CALL_RECORDER),
+            calling => self.calling_mode(calling).resource(),
+        };
+        Ok(resource.map(str::to_owned))
+    }
+    /// `keepTokenActive`: renews the middle-tier and Skype tokens in their last minutes, before a request finds them stale.
+    pub async fn warm(&self) -> Result<(), AuthError> {
+        if self.refused.load(Ordering::SeqCst) || self.warming_due() == (false, false) {
+            return Ok(());
         }
+        let _refresh = self.refresh.lock().await;
+        // Checked again: another holder of the lock may have renewed them.
+        match self.warming_due() {
+            // Also renews the AAD token authz is asked with.
+            (_, true) => self.ensure_skype_locked(true).await,
+            (true, false) => self.access_token_locked(SPACES, true).await.map(drop),
+            (false, false) => Ok(()),
+        }
+    }
+    /// Whether the middle-tier AAD token and the Skype token are in their last minutes.
+    fn warming_due(&self) -> (bool, bool) {
+        let due = |expires: SystemTime| expires <= SystemTime::now() + TOKEN_WARMING;
+        let session = self.session.read().unwrap();
+        let aad = session.tokens.get(SPACES).is_none_or(|t| due(t.expires));
+        (aad, due(session.skype_expires))
     }
     /// Chat service token type, back to CAE once the negotiated one expired.
     fn chat_mode(&self) -> ChatMode {
@@ -884,35 +936,14 @@ impl Authenticator for TeamsAuthenticator {
     }
     async fn on_unauthorized(&self, service: Service) -> bool {
         let _refresh = self.refresh.lock().await;
-        match service {
-            Service::TeamsAndChannels | Service::Csa => {
-                self.access_token_locked(CSA, true).await.map(drop)
-            }
-            Service::Ams | Service::UrlPreview => {
-                self.access_token_locked(IC3, true).await.map(drop)
-            }
-            Service::UnifiedPresence => match self.presence_resource() {
-                Ok(resource) => self.access_token_locked(&resource, true).await.map(drop),
-                Err(error) => Err(error),
-            },
-            Service::ChatService => self.refresh_mode_locked(self.chat_mode()).await,
-            Service::Calendar | Service::ProfileImages => {
-                self.access_token_locked(SPACES, true).await.map(drop)
-            }
-            Service::MiddleTier => self.ensure_skype_locked(true).await,
-            Service::Outlook | Service::Substrate => {
-                self.access_token_locked(OUTLOOK, true).await.map(drop)
-            }
-            Service::SubstrateSearch => self
-                .access_token_locked(OUTLOOK_SEARCH, true)
-                .await
-                .map(drop),
-            Service::Uis => self.access_token_locked(UIS, true).await.map(drop),
-            Service::CallRecorder => self
-                .access_token_locked(CALL_RECORDER, true)
-                .await
-                .map(drop),
-            calling => self.refresh_mode_locked(self.calling_mode(calling)).await,
+        // The middle tier is refused for its Skype token, renewed with the AAD one.
+        if service == Service::MiddleTier {
+            return self.ensure_skype_locked(true).await.is_ok();
+        }
+        match self.bearer_resource(service) {
+            Ok(Some(resource)) => self.access_token_locked(&resource, true).await.map(drop),
+            Ok(None) => self.ensure_skype_locked(true).await,
+            Err(error) => Err(error),
         }
         .is_ok()
     }
@@ -921,6 +952,16 @@ impl Authenticator for TeamsAuthenticator {
             .get("www-authenticate")
             .and_then(|h| h.to_str().ok())
             .unwrap_or("");
+        // CAE: the token was revoked or lacks a claim; ask for one carrying it rather than change token type.
+        if let Some(claims) = challenge_claims(challenge)
+            && let Ok(Some(resource)) = self.bearer_resource(service)
+        {
+            let _refresh = self.refresh.lock().await;
+            return self
+                .renew_token_locked(&resource, Some(&claims))
+                .await
+                .is_ok();
+        }
         if service.is_calling() {
             let current = self.calling_mode(service);
             match calling_challenge(challenge, current) {
@@ -1172,13 +1213,54 @@ struct SkypeToken {
     expires_in: u64,
 }
 
+/// `claims` of a token request: the CAE capability for `caeEnabledResources`, merged with what a challenge demands.
+fn token_claims(resource: &str, challenge: Option<&str>) -> Option<String> {
+    if !CAE_RESOURCES.iter().any(|cae| resource.contains(cae)) {
+        return challenge.map(str::to_owned);
+    }
+    let mut access = challenge
+        .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+        .and_then(|c| c.get("access_token")?.as_object().cloned())
+        .unwrap_or_default();
+    access.insert("xms_cc".into(), serde_json::json!({ "values": ["CP1"] }));
+    Some(serde_json::json!({ "access_token": access }).to_string())
+}
+/// Decoded `claims` of a `WWW-Authenticate: Bearer error="insufficient_claims", claims="…"` challenge.
+fn challenge_claims(header: &str) -> Option<String> {
+    let header = header.strip_prefix("Bearer ").unwrap_or(header);
+    let (mut error, mut claims) = (None, None);
+    for part in header.split(',').map(str::trim) {
+        if let [key, value, _] = part.split('"').collect::<Vec<_>>()[..] {
+            match key.to_ascii_lowercase().as_str() {
+                "error=" => error = Some(value),
+                "claims=" => claims = Some(value),
+                _ => {}
+            }
+        }
+    }
+    if error != Some("insufficient_claims") {
+        return None;
+    }
+    // Base64 or base64url, padded or not, as `atob` after the web client's `-_` to `+/`.
+    let claims = claims?.replace('-', "+").replace('_', "/");
+    let bytes = STANDARD_NO_PAD.decode(claims.trim_end_matches('=')).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()?
+        .is_object()
+        .then_some(text)
+}
 async fn token_request(
     http: &reqwest::Client,
     protocol: &Protocol,
     fields: &[(&str, &str)],
+    claims: Option<&str>,
 ) -> Result<TokenResponse, AuthError> {
     let mut fields = fields.to_vec();
     fields.push(("client_id", protocol.client_id.as_str()));
+    if let Some(claims) = claims {
+        fields.push(("claims", claims));
+    }
     let response = http
         .post(protocol.authority.join("oauth2/v2.0/token").unwrap())
         .header("origin", ORIGIN)
@@ -1187,7 +1269,7 @@ async fn token_request(
         .send()
         .await
         .map_err(|_| {
-            failed(t("auth.login.couldn_t_reach_microsoft_for_the"))
+            AuthError::Unreachable(t("auth.login.couldn_t_reach_microsoft_for_the").into())
         })?;
     let status = response.status();
     if !status.is_success() {
@@ -1212,18 +1294,70 @@ async fn token_request(
         .await
         .map_err(|_| failed(t("auth.login.invalid_aad_response")))
 }
+/// Asks authz for the Skype token and regional services, retried like the web client's `DiscoverRetryPolicy`.
 async fn discover(
     http: &reqwest::Client,
     protocol: &Protocol,
     aad: &str,
     refresh: bool,
 ) -> Result<Discovery, AuthError> {
+    let started = Instant::now();
+    let mut attempt = 0;
+    let response = loop {
+        let sent = authz_request(http, protocol, aad, refresh).await;
+        // `shouldRetry`: 5xx, 429, 401 and requests without an answer.
+        let retryable = sent.as_ref().map_or(true, |r| {
+            let status = r.status();
+            status.is_server_error()
+                || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || status == reqwest::StatusCode::UNAUTHORIZED
+        });
+        let (min, max) = AUTHZ_RETRY_DELAY;
+        let delay = crate::net::exponential_delay(attempt, min, max);
+        if !retryable || attempt == AUTHZ_RETRIES || started.elapsed() + delay > AUTHZ_RETRY_WINDOW
+        {
+            break sent?;
+        }
+        attempt += 1;
+        tokio::time::sleep(delay).await;
+    };
+    let status = response.status();
+    if status == reqwest::StatusCode::FORBIDDEN {
+        // The web client reads `error.code` (license, federation) and shows a licensing page.
+        let code = response
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|body| body.get("error")?.get("code")?.as_str().map(str::to_owned))
+            .map(|code| format!(", {code}"))
+            .unwrap_or_default();
+        return Err(failed(tf!("auth.login.teams_authz_forbidden", code = code)));
+    }
+    if !status.is_success() {
+        return Err(failed(tf!("auth.login.teams_authz_http_please_sign_in", status = status)));
+    }
+    let body = response
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|_| failed(tf!("auth.login.invalid_authz_response", keys = "-")))?;
+    let keys = || match &body {
+        serde_json::Value::Object(map) => map.keys().cloned().collect::<Vec<_>>().join(", "),
+        _ => "-".into(),
+    };
+    serde_json::from_value(body.clone())
+        .map_err(|_| failed(tf!("auth.login.invalid_authz_response", keys = keys())))
+}
+async fn authz_request(
+    http: &reqwest::Client,
+    protocol: &Protocol,
+    aad: &str,
+    refresh: bool,
+) -> Result<reqwest::Response, AuthError> {
     let url = protocol.authz.clone();
     let id = Uuid::new_v4().to_string();
     let mut headers = HeaderMap::new();
     insert_bearer(&mut headers, aad)?;
-    let response = http
-        .post(url)
+    http.post(url)
         .headers(headers)
         .header(
             "ms-teams-authz-type",
@@ -1238,22 +1372,12 @@ async fn discover(
         .header("clientrequestid", &id)
         .header("x-ms-request-id", &id)
         .header("x-ms-client-type", "web")
-        .header("x-ms-client-version", crate::CLIENT_BUILD)
-        .header("x-client-ui-language", "fr-fr")
+        .header("x-ms-client-version", crate::client_version())
+        .header("x-client-ui-language", teams_i18n::locale())
         .timeout(AUTH_TIMEOUT)
         .send()
         .await
-        .map_err(|_| {
-            failed(t("auth.login.couldn_t_reach_teams_authz"))
-        })?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(failed(tf!("auth.login.teams_authz_http_please_sign_in", status = status)));
-    }
-    response
-        .json()
-        .await
-        .map_err(|_| failed(t("auth.login.invalid_authz_response")))
+        .map_err(|_| AuthError::Unreachable(t("auth.login.couldn_t_reach_teams_authz").into()))
 }
 
 #[cfg(test)]
@@ -1926,6 +2050,152 @@ mod tests {
             Some(NonCae)
         ));
         assert!(pick("Bearer realm=\"x\"", Cae).is_none());
+    }
+
+    #[test]
+    fn cae_resources_ask_for_cp1_merged_with_the_challenge_claims() {
+        let cp1 = r#"{"access_token":{"xms_cc":{"values":["CP1"]}}}"#;
+        assert_eq!(token_claims(SPACES, None).as_deref(), Some(cp1));
+        assert!(token_claims("https://contoso.sharepoint.com", None).is_some());
+        assert_eq!(token_claims(UIS, None), None);
+        let challenge = r#"{"access_token":{"nbf":{"essential":true,"value":"1700000000"}}}"#;
+        let merged: serde_json::Value =
+            serde_json::from_str(&token_claims(CSA, Some(challenge)).unwrap()).unwrap();
+        assert_eq!(merged["access_token"]["nbf"]["value"], "1700000000");
+        assert_eq!(merged["access_token"]["xms_cc"]["values"][0], "CP1");
+        assert_eq!(
+            token_claims(UIS, Some(challenge)).as_deref(),
+            Some(challenge)
+        );
+
+        let encoded = URL_SAFE_NO_PAD.encode(challenge);
+        let header = format!(r#"Bearer realm="", error="insufficient_claims", claims="{encoded}""#);
+        assert_eq!(challenge_claims(&header).as_deref(), Some(challenge));
+        let padded = base64::engine::general_purpose::STANDARD.encode(challenge);
+        assert_eq!(
+            challenge_claims(&format!(
+                r#"error="insufficient_claims", claims="{padded}""#
+            ))
+            .as_deref(),
+            Some(challenge)
+        );
+        assert_eq!(
+            challenge_claims(&format!(
+                r#"Bearer error="invalid_token", claims="{encoded}""#
+            )),
+            None
+        );
+        assert_eq!(
+            challenge_claims(r#"Bearer error="insufficient_claims""#),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn an_insufficient_claims_challenge_renews_the_token_with_those_claims() {
+        let server = MockServer::start().await;
+        let auth = signed_in(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/oauth2/v2.0/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .and(body_string_contains("chatsvcagg"))
+            .and(body_string_contains("claims="))
+            .and(body_string_contains("xms_cc"))
+            .and(body_string_contains("essential"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"access_token":"csa-cae","expires_in":3600,"refresh_token":"rotated"}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let claims = URL_SAFE_NO_PAD.encode(r#"{"access_token":{"nbf":{"essential":true}}}"#);
+        let mut challenge = HeaderMap::new();
+        challenge.insert(
+            "www-authenticate",
+            HeaderValue::from_str(&format!(
+                r#"Bearer error="insufficient_claims", claims="{claims}""#
+            ))
+            .unwrap(),
+        );
+        assert!(auth.on_challenge(Service::Csa, &challenge).await);
+        assert_eq!(auth.cached_token(CSA).as_deref(), Some("csa-cae"));
+    }
+
+    #[tokio::test]
+    async fn authz_is_retried_on_server_errors_but_not_when_forbidden() {
+        let server = MockServer::start().await;
+        let protocol = attempt(&server).protocol;
+        Mock::given(method("POST"))
+            .and(path("/authz"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/authz"))
+            .and(header("x-ms-client-version", crate::client_version()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(authz_body(&jwt("retried"))))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let http = crate::net::client();
+        assert!(discover(&http, &protocol, "aad", true).await.is_ok());
+
+        let server = MockServer::start().await;
+        let protocol = attempt(&server).protocol;
+        Mock::given(method("POST"))
+            .and(path("/authz"))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .set_body_json(json!({"error": {"code": "UserLicenseNotPresent"}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let error = discover(&http, &protocol, "aad", true).await.err().unwrap();
+        assert!(
+            error.to_string().contains("UserLicenseNotPresent"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_authz_answer_names_its_keys() {
+        let server = MockServer::start().await;
+        let protocol = attempt(&server).protocol;
+        Mock::given(method("POST"))
+            .and(path("/authz"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"tokens": {}, "other": 1})),
+            )
+            .mount(&server)
+            .await;
+        let error = discover(&crate::net::client(), &protocol, "aad", true)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("other, tokens"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn tokens_are_warmed_only_in_their_last_minutes() {
+        let server = MockServer::start().await;
+        let auth = signed_in(&server).await;
+        auth.warm().await.unwrap();
+        mock_refresh(&server, SPACES, "aad-warm").await;
+        Mock::given(method("POST"))
+            .and(path("/authz"))
+            .and(header("authorization", "Bearer aad-warm"))
+            .and(header("ms-teams-authz-type", "TokenRefresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(authz_body(&jwt("warm"))))
+            .expect(1)
+            .mount(&server)
+            .await;
+        auth.session.write().unwrap().skype_expires = SystemTime::now() + Duration::from_secs(60);
+        auth.warm().await.unwrap();
+        assert!(auth.session.read().unwrap().skype_token.ends_with("warm"));
+        auth.warm().await.unwrap();
     }
 
     #[tokio::test]

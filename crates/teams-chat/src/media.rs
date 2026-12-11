@@ -157,7 +157,7 @@ impl<A: Authenticator> ChatClient<A> {
         // AMS answers 400 to object creation without it.
         headers.insert(
             "x-ms-client-version",
-            http::HeaderValue::from_static(teams_auth::CLIENT_VERSION),
+            http::HeaderValue::from_str(&teams_auth::client_version()).unwrap(),
         );
         let response = self
             .http

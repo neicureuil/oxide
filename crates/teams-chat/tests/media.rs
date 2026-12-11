@@ -215,7 +215,7 @@ async fn a_pasted_image_is_created_for_the_conversation_then_sent() {
     Mock::given(method("POST"))
         .and(path("/media/v1/objects/"))
         .and(header("authorization", "Bearer private"))
-        .and(header("x-ms-client-version", teams_auth::CLIENT_VERSION))
+        .and(header("x-ms-client-version", teams_auth::client_version()))
         .and(wiremock::matchers::body_partial_json(serde_json::json!({
             "type": "pish/image",
             "permissions": {"19:chat@thread.v2": ["read"]},
