@@ -3040,6 +3040,30 @@ mod sidebar_tests {
     }
 
     #[test]
+    fn a_delta_without_the_favorites_folder_keeps_the_pins_and_their_hidden_chats() {
+        let startup: Startup = serde_json::from_value(json!({
+            "chats": [{"id": "favorite"}, {"id": "other"}],
+            "conversationFolders": {"folderHierarchyVersion": 1, "conversationFolders": [
+                {"id": "fav", "folderType": "Favorites", "conversationFolderItems": [{"conversationId": "favorite"}]}]}
+        }))
+        .unwrap();
+        let mut app = App::empty();
+        let _ = app.update(Msg::WorkspaceLoaded(0, Ok(workspace(startup))));
+        let delta: Startup = serde_json::from_value(json!({
+            "chats": [{"id": "favorite", "hidden": true}, {"id": "other", "hidden": true}],
+            "conversationFolders": {"conversationFolders": []}
+        }))
+        .unwrap();
+        let mut delta = workspace_with_pins(delta, app.favorites.as_ref().unwrap());
+        delta.delta = true;
+        let _ = app.update(Msg::WorkspaceLoaded(0, Ok(delta)));
+        let rows = app.sidebar().chats;
+        assert!(rows.iter().find(|c| c.id == "favorite").unwrap().pinned);
+        assert!(rows.iter().all(|c| c.id != "other"));
+        assert_eq!(app.favorites_folder, Some(("fav".into(), 1)));
+    }
+
+    #[test]
     fn favorites_keep_the_folders_order_unless_it_sorts_by_date() {
         for (sort, expected) in [("UserDefinedCustomOrder", ["old", "new", "other"]), ("MostRecent", ["new", "old", "other"])] {
             let startup: Startup = serde_json::from_value(json!({

@@ -2638,10 +2638,11 @@ impl App {
         *self.loading_workspace = true;
         let generation = self.generation;
         let sync_token = self.csa_sync_token.clone();
+        let pins = self.favorites.clone().unwrap_or_default();
         Task::perform(
             async move {
                 match sync_token {
-                    Some(token) => load_workspace_delta(client, token).await,
+                    Some(token) => load_workspace_delta(client, token, pins).await,
                     None => load_workspace_data(client).await,
                 }
             },
@@ -2678,12 +2679,16 @@ impl App {
     }
 }
 /// The web client's `startupdelta`: what changed since the token; any failure, a refused token included, starts clean again.
-async fn load_workspace_delta(client: Client, sync_token: String) -> Result<Workspace, CoreError> {
+async fn load_workspace_delta(
+    client: Client,
+    sync_token: String,
+    pins: HashSet<String>,
+) -> Result<Workspace, CoreError> {
     match client.startup_updates(&sync_token).await {
         Ok(startup) => Ok(Workspace {
             delta: true,
             teams_complete: false,
-            ..workspace(startup)
+            ..workspace_with_pins(startup, &pins)
         }),
         Err(_) => load_workspace_data(client).await,
     }
@@ -2726,6 +2731,7 @@ async fn load_workspace_data(client: Client) -> Result<Workspace, CoreError> {
             false
         }
     };
+    let folders_known = startup.conversation_folders.is_some();
     let mut result = workspace(startup);
     let preferences = preferences.ok();
     result.team_order = preferences.as_ref().and_then(team_list::parse_order);
@@ -2734,6 +2740,10 @@ async fn load_workspace_data(client: Client) -> Result<Workspace, CoreError> {
     {
         result.favorites = Some(order.iter().cloned().collect());
         result.favorite_order = order;
+    }
+    // A clean startup with folders but no Favorites one has no pins, rather than the legacy sticky flags.
+    if folders_known {
+        result.favorites.get_or_insert_default();
     }
     result.preferences = preferences;
     if result.teams.is_empty() && (!startup_ok || !teams_ok) {
@@ -2839,7 +2849,11 @@ fn normalize_team(team: &mut Team) {
             })
     });
 }
-fn workspace(mut startup: Startup) -> Workspace {
+fn workspace(startup: Startup) -> Workspace {
+    workspace_with_pins(startup, &HashSet::new())
+}
+/// `pins` are those already known, which keep a hidden chat listed when the answer leaves out the Favorites folder.
+fn workspace_with_pins(mut startup: Startup, pins: &HashSet<String>) -> Workspace {
     let mut loose_channels = Vec::new();
     for channel in startup.channels.drain(..) {
         match startup
@@ -2877,31 +2891,24 @@ fn workspace(mut startup: Startup) -> Workspace {
         folders
             .conversation_folders
             .iter()
-            .find(|f| !f.is_deleted && f.folder_type == "Favorites" && !f.id.is_empty())
+            .find(|f| !f.is_deleted && f.folder_type == "Favorites")
     });
     let favorites_folder = folder
+        .filter(|f| !f.id.is_empty())
         .zip(folders.and_then(|f| f.folder_hierarchy_version))
         .map(|(folder, version)| (folder.id.clone(), version));
     let favorites_by_date = folder.is_some_and(|f| f.sort_type == "MostRecent");
     let favorite_order: Vec<String> = folder
         .map(|f| f.conversation_folder_items.iter().map(|i| i.conversation_id.clone()).collect())
         .unwrap_or_default();
-    let favorites: Option<HashSet<String>> = startup.conversation_folders.map(|folders| {
-        folders
-            .conversation_folders
-            .into_iter()
-            .filter(|folder| !folder.is_deleted && folder.folder_type == "Favorites")
-            .flat_map(|folder| {
-                folder
-                    .conversation_folder_items
-                    .into_iter()
-                    .map(|item| item.conversation_id)
-            })
-            .collect()
-    });
-    let (shown, hidden): (Vec<_>, Vec<_>) = startup.chats.iter().partition(|c| {
-        c.visible_in_chat_list(favorites.as_ref().is_some_and(|ids| ids.contains(&c.id)))
-    });
+    // A delta lists only the folders that changed: without the Favorites folder, the pins stay as they were.
+    let favorites: Option<HashSet<String>> =
+        folder.is_some().then(|| favorite_order.iter().cloned().collect());
+    let pinned = favorites.as_ref().unwrap_or(pins);
+    let (shown, hidden): (Vec<_>, Vec<_>) = startup
+        .chats
+        .iter()
+        .partition(|c| c.visible_in_chat_list(pinned.contains(&c.id)));
     removed.extend(hidden.into_iter().map(|c| c.id.clone()));
     let chats: Vec<Conversation> = shown
         .into_iter()
