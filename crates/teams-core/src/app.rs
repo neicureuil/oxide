@@ -2638,10 +2638,11 @@ impl App {
         *self.loading_workspace = true;
         let generation = self.generation;
         let sync_token = self.csa_sync_token.clone();
+        let pins = self.favorites.clone().unwrap_or_default();
         Task::perform(
             async move {
                 match sync_token {
-                    Some(token) => load_workspace_delta(client, token).await,
+                    Some(token) => load_workspace_delta(client, token, pins).await,
                     None => load_workspace_data(client).await,
                 }
             },
@@ -2678,12 +2679,16 @@ impl App {
     }
 }
 /// The web client's `startupdelta`: what changed since the token; any failure, a refused token included, starts clean again.
-async fn load_workspace_delta(client: Client, sync_token: String) -> Result<Workspace, CoreError> {
+async fn load_workspace_delta(
+    client: Client,
+    sync_token: String,
+    pins: HashSet<String>,
+) -> Result<Workspace, CoreError> {
     match client.startup_updates(&sync_token).await {
         Ok(startup) => Ok(Workspace {
             delta: true,
             teams_complete: false,
-            ..workspace(startup)
+            ..workspace_with_pins(startup, &pins)
         }),
         Err(_) => load_workspace_data(client).await,
     }
@@ -2844,7 +2849,11 @@ fn normalize_team(team: &mut Team) {
             })
     });
 }
-fn workspace(mut startup: Startup) -> Workspace {
+fn workspace(startup: Startup) -> Workspace {
+    workspace_with_pins(startup, &HashSet::new())
+}
+/// `pins` are those already known, which keep a hidden chat listed when the answer leaves out the Favorites folder.
+fn workspace_with_pins(mut startup: Startup, pins: &HashSet<String>) -> Workspace {
     let mut loose_channels = Vec::new();
     for channel in startup.channels.drain(..) {
         match startup
@@ -2895,9 +2904,11 @@ fn workspace(mut startup: Startup) -> Workspace {
     // A delta lists only the folders that changed: without the Favorites folder, the pins stay as they were.
     let favorites: Option<HashSet<String>> =
         folder.is_some().then(|| favorite_order.iter().cloned().collect());
-    let (shown, hidden): (Vec<_>, Vec<_>) = startup.chats.iter().partition(|c| {
-        c.visible_in_chat_list(favorites.as_ref().is_some_and(|ids| ids.contains(&c.id)))
-    });
+    let pinned = favorites.as_ref().unwrap_or(pins);
+    let (shown, hidden): (Vec<_>, Vec<_>) = startup
+        .chats
+        .iter()
+        .partition(|c| c.visible_in_chat_list(pinned.contains(&c.id)));
     removed.extend(hidden.into_iter().map(|c| c.id.clone()));
     let chats: Vec<Conversation> = shown
         .into_iter()

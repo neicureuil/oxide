@@ -3040,7 +3040,7 @@ mod sidebar_tests {
     }
 
     #[test]
-    fn a_delta_without_the_favorites_folder_keeps_the_pins() {
+    fn a_delta_without_the_favorites_folder_keeps_the_pins_and_their_hidden_chats() {
         let startup: Startup = serde_json::from_value(json!({
             "chats": [{"id": "favorite"}, {"id": "other"}],
             "conversationFolders": {"folderHierarchyVersion": 1, "conversationFolders": [
@@ -3050,14 +3050,16 @@ mod sidebar_tests {
         let mut app = App::empty();
         let _ = app.update(Msg::WorkspaceLoaded(0, Ok(workspace(startup))));
         let delta: Startup = serde_json::from_value(json!({
-            "chats": [], "conversationFolders": {"conversationFolders": []}
+            "chats": [{"id": "favorite", "hidden": true}, {"id": "other", "hidden": true}],
+            "conversationFolders": {"conversationFolders": []}
         }))
         .unwrap();
-        let mut delta = workspace(delta);
+        let mut delta = workspace_with_pins(delta, app.favorites.as_ref().unwrap());
         delta.delta = true;
         let _ = app.update(Msg::WorkspaceLoaded(0, Ok(delta)));
         let rows = app.sidebar().chats;
         assert!(rows.iter().find(|c| c.id == "favorite").unwrap().pinned);
+        assert!(rows.iter().all(|c| c.id != "other"));
         assert_eq!(app.favorites_folder, Some(("fav".into(), 1)));
     }
 
