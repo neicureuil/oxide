@@ -5323,7 +5323,7 @@ dependencies = [
 
 [[package]]
 name = "oxide-gpui"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "block2",
  "chrono",
@@ -7630,7 +7630,7 @@ checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 
 [[package]]
 name = "teams-auth"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -7649,7 +7649,7 @@ dependencies = [
 
 [[package]]
 name = "teams-calendar"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "chrono",
  "http",
@@ -7666,7 +7666,7 @@ dependencies = [
 
 [[package]]
 name = "teams-calling"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -7690,7 +7690,7 @@ dependencies = [
 
 [[package]]
 name = "teams-chat"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "chrono",
  "http",
@@ -7710,7 +7710,7 @@ dependencies = [
 
 [[package]]
 name = "teams-core"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -7742,7 +7742,7 @@ dependencies = [
 
 [[package]]
 name = "teams-files"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -7762,7 +7762,7 @@ dependencies = [
 
 [[package]]
 name = "teams-i18n"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -7770,7 +7770,7 @@ dependencies = [
 
 [[package]]
 name = "teams-media"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "libwebrtc",
  "log",
@@ -7783,7 +7783,7 @@ dependencies = [
 
 [[package]]
 name = "teams-probe"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "http",
  "keyring",
@@ -7799,7 +7799,7 @@ dependencies = [
 
 [[package]]
 name = "teams-realtime"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "axum",
  "futures-util",
