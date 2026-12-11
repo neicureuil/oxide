@@ -3,13 +3,13 @@
 use crate::feed;
 use crate::feed_blocks::{self, Caption};
 use crate::icons::{Icon, icon};
-use crate::oxide::{Oxide, tr, trf};
+use crate::oxide::{Oxide, tr};
 use crate::widgets::{self, ButtonKind};
 use gpui::{
     AnyElement, ClipboardItem, Context, Corner, Div, FontWeight, MouseButton, MouseDownEvent,
     SharedString, Window, div, prelude::*, px,
 };
-use teams_core::{Action, ComposerBlock, ComposerFormat, Importance, MessageView, ReceiptView};
+use teams_core::{Action, Importance, MessageView, ReceiptView};
 
 /// Where a message sits, which says how it is drawn and what "reply" does.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -42,74 +42,11 @@ fn plain_text(msg: &MessageView) -> String {
     feed_blocks::body_text(&msg.blocks)
 }
 
-/// UTF-16 length, the unit of the core's draft offsets.
-fn utf16_len(text: &str) -> u32 {
-    text.encode_utf16().count() as u32
-}
-
-/// The draft edits opening a reply: the quoted line, then a plain line break the core's caret ends after (`Store.replyEdits`).
-pub fn reply_edits(line: &str) -> [Action; 2] {
-    let empty = ComposerFormat {
-        alignment: "left".into(),
-        ..Default::default()
-    };
-    let quote = ComposerFormat {
-        block: ComposerBlock::Quote,
-        ..empty.clone()
-    };
-    [
-        Action::ReplaceDraft {
-            start: 0,
-            length: 0,
-            text: line.to_owned(),
-            mention: None,
-            emoji: None,
-            style: Some(quote),
-        },
-        Action::ReplaceDraft {
-            start: utf16_len(line),
-            length: 0,
-            text: "\n".into(),
-            mention: None,
-            emoji: None,
-            style: Some(empty),
-        },
-    ]
-}
-
-/// « Author : excerpt », the quoted line of a reply (`Store.quote`).
-pub fn quote_line(msg: &MessageView) -> String {
-    let words = plain_text(msg)
-        .split(['\n', '\r'])
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let excerpt = if words.chars().count() > 160 {
-        format!("{}…", words.chars().take(160).collect::<String>())
-    } else {
-        words
-    };
-    let author = if msg.mine {
-        tr("ui.store.you")
-    } else {
-        msg.sender.clone()
-    };
-    trf(
-        "ui.store.text",
-        &[("author", &author), ("excerpt", &excerpt)],
-    )
-}
-
 /// Answers a message: opens the post's thread, or quotes it in the draft.
 fn reply(this: &mut Oxide, msg: &MessageView, kind: &RowKind, cx: &mut Context<Oxide>) {
     match kind {
         RowKind::Post(post) => this.send(Action::OpenReply { post: post.clone() }),
-        RowKind::Bubble | RowKind::Reply => {
-            this.send(Action::Quote { id: msg.id.clone() });
-            for action in reply_edits(&quote_line(msg)) {
-                this.send(action);
-            }
-        }
+        RowKind::Bubble | RowKind::Reply => this.send(Action::Reply { id: msg.id.clone() }),
     }
     crate::composer::focus(this, cx);
 }
@@ -863,30 +800,6 @@ pub fn context_menu(this: &mut Oxide, cx: &mut Context<Oxide>) -> Option<AnyElem
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quote_line_cuts_long_messages() {
-        let run = |text: &str| teams_core::RunView {
-            text: text.into(),
-            link: None,
-            bold: false,
-            italic: false,
-            code: false,
-            underline: false,
-            strike: false,
-            color: None,
-            highlight: None,
-            size: 0,
-            mention: false,
-        };
-        let mut msg = test_message();
-        // The text comes from the blocks: the feed drops the flat runs it receives.
-        let text = |t: &str| vec![teams_core::BlockView::Text { runs: vec![run(t)] }];
-        msg.blocks = text("one\ntwo");
-        assert!(quote_line(&msg).contains("one two"));
-        msg.blocks = text(&"x".repeat(200));
-        assert!(quote_line(&msg).ends_with('…'));
-    }
 
     pub fn test_message() -> MessageView {
         MessageView {

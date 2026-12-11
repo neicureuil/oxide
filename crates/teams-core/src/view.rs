@@ -1312,6 +1312,23 @@ impl App {
                 }
             })
     }
+    /// « Author : excerpt », the line quoting `m` at the top of an answer's draft.
+    pub(crate) fn quote_line(&self, m: &Message) -> String {
+        let rendered = self.conv.rendered().get(m);
+        let system = self.system_runs(m);
+        let runs = system.as_ref().map_or(&rendered.runs, |(runs, _)| runs);
+        let words = message_text(runs)
+            .split(['\n', '\r'])
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let author = if m.sender_mri() == *self.me {
+            t("ui.store.you").to_owned()
+        } else {
+            self.sender_name(m)
+        };
+        tf!("ui.store.text", author = author, excerpt = truncate(&words, 160))
+    }
     pub(crate) fn message_view(&self, m: &Message) -> MessageView {
         let mine = m.sender_mri() == *self.me;
         let sender = self.sender_name(m);
@@ -2026,7 +2043,7 @@ mod sidebar_tests {
             Msg::RichDraftChanged(..) => "RichDraftChanged",
             Msg::ReplaceDraft { .. } => "ReplaceDraft",
             Msg::Edit(_) => "Edit",
-            Msg::Quote(_) => "Quote",
+            Msg::Reply(_) => "Reply",
             Msg::CancelEdit => "CancelEdit",
             Msg::SaveEdit => "SaveEdit",
             Msg::EditSaved { .. } => "EditSaved",
@@ -2225,7 +2242,7 @@ mod sidebar_tests {
             }
             .into(),
             C::ReactionReady.into(),
-            Msg::Quote("m1".into()),
+            Msg::Reply("m1".into()),
             Msg::Edit("m2".into()),
             Msg::DraftChanged("modifié".into()),
             Msg::CancelEdit,
@@ -2547,7 +2564,7 @@ mod sidebar_tests {
             "Reacted",
             "ReactionReady",
             "Edit",
-            "Quote",
+            "Reply",
             "CancelEdit",
             "SaveEdit",
             "EditSaved",

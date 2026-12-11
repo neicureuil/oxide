@@ -165,27 +165,10 @@ final class Store {
         send(.navigate(nav: .settings))
     }
 
-    /// Answers a chat message: a quote of it opens the draft, then the composer takes the focus.
+    /// Answers a chat message: the core opens the draft with a quote of it, then the composer takes the focus.
     func quote(_ message: MessageView) {
-        let words = message.runs.map(\.text).joined()
-            .split(whereSeparator: \.isNewline).joined(separator: " ")
-        let excerpt = words.count > 160 ? words.prefix(160) + "…" : words
-        let author = message.mine ? L("ui.store.you") : message.sender
-        let line = L("ui.store.text", ["author": author, "excerpt": excerpt])
-        send(.quote(id: message.id))
-        Self.replyEdits(quoting: line).forEach(send)
+        send(.reply(id: message.id))
         focusComposer()
-    }
-    /// The draft edits opening a reply: the quoted line, then a plain line break, which the core's caret ends after,
-    /// where the answer is typed.
-    static func replyEdits(quoting line: String) -> [Action] {
-        var quote = ComposerText.empty
-        quote.block = .quote
-        return [
-            .replaceDraft(start: 0, length: 0, text: line, mention: nil, emoji: nil, style: quote),
-            .replaceDraft(start: UInt32((line as NSString).length), length: 0, text: "\n", mention: nil, emoji: nil,
-                          style: ComposerText.empty),
-        ]
     }
     func focusComposer() {
         // Kept for a composer that appears afterwards, such as the thread's.

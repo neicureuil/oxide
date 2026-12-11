@@ -9863,9 +9863,9 @@ public enum Action: Equatable, Hashable {
     case edit(id: String
     )
     /**
-     * The draft's quote line answers message `id`: sent as the web client's Reply quote.
+     * Answers message `id`: its quote line opens the draft, sent as the web client's Reply quote.
      */
-    case quote(id: String
+    case reply(id: String
     )
     case cancelEdit
     case saveEdit
@@ -10074,7 +10074,7 @@ public struct FfiConverterTypeAction: FfiConverterRustBuffer {
         case 65: return .edit(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 66: return .quote(id: try FfiConverterString.read(from: &buf)
+        case 66: return .reply(id: try FfiConverterString.read(from: &buf)
         )
         
         case 67: return .cancelEdit
@@ -10416,7 +10416,7 @@ public struct FfiConverterTypeAction: FfiConverterRustBuffer {
             FfiConverterString.write(id, into: &buf)
             
         
-        case let .quote(id):
+        case let .reply(id):
             writeInt(&buf, Int32(66))
             FfiConverterString.write(id, into: &buf)
             

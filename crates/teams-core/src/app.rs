@@ -456,7 +456,7 @@ pub(crate) enum Msg {
     Send,
     /// Edits one of my messages in the rich draft, the open draft put aside meanwhile.
     Edit(String),
-    Quote(String),
+    Reply(String),
     CancelEdit,
     SaveEdit,
     EditSaved {
@@ -1921,20 +1921,12 @@ impl App {
                 emoji,
                 style,
             } => {
-                let revision = self.conv.draft_rev();
-                let inserted = text.encode_utf16().count() as u32;
-                self.replace_draft(start, length, text, mention, emoji);
-                if self.conv.draft_rev() != revision
-                    && let Some(style) = style
-                {
-                    self.format_inserted(start, inserted, style);
-                }
+                self.replace_draft_styled(start, length, text, mention, emoji, style);
                 Task::none()
             }
             Msg::Edit(id) => self.begin_edit(id),
-            Msg::Quote(id) => {
-                let key = self.draft_key();
-                self.composer.quotes.insert(key, id);
+            Msg::Reply(id) => {
+                self.reply_to(id);
                 Task::none()
             }
             Msg::CancelEdit => self.end_edit(),

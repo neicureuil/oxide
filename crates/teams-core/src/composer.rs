@@ -1,4 +1,5 @@
 //! Composer tokens retain their Teams identity while the plain-text draft is edited.
+use super::formatting::{ComposerBlock, ComposerFormat};
 use super::*;
 
 #[derive(Debug, Clone)]
@@ -227,6 +228,25 @@ impl App {
             message.properties.links = links;
         }
         message.amsreferences = self.draft_ams_references();
+    }
+    /// Opens the draft with the quote line of message `id`, then a plain line break the caret ends after, where the answer is typed.
+    pub(super) fn reply_to(&mut self, id: String) {
+        let Some(line) = self.conv.find_message(&id).map(|m| self.quote_line(m)) else {
+            return;
+        };
+        let plain = ComposerFormat {
+            alignment: "left".into(),
+            ..Default::default()
+        };
+        let quote = ComposerFormat {
+            block: ComposerBlock::Quote,
+            ..plain.clone()
+        };
+        let end = line.encode_utf16().count() as u32;
+        self.replace_draft_styled(0, 0, line, None, None, Some(quote));
+        self.replace_draft_styled(end, 0, "\n".into(), None, None, Some(plain));
+        let key = self.draft_key();
+        self.composer.quotes.insert(key, id);
     }
     /// Swaps the quote line opening `html` for the Reply quote of the message it answers, as the web client sends it; its `qtdMsgs`.
     pub(super) fn reply_quote(&mut self, html: &mut String) -> Option<String> {
