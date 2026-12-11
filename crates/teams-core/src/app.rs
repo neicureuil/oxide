@@ -73,6 +73,8 @@ pub(crate) mod me;
 pub(crate) mod notifications;
 #[path = "notify_rules.rs"]
 pub(crate) mod notify_rules;
+#[path = "presence_sync.rs"]
+pub(crate) mod presence_sync;
 #[path = "push.rs"]
 pub(crate) mod push;
 #[path = "receipts.rs"]
@@ -339,6 +341,7 @@ pub(crate) struct App {
     presence_asked: Option<std::time::Instant>,
     /// Whom that request asked for: anyone else is asked for at once.
     presence_asked_for: HashSet<String>,
+    presence_subscriptions: presence_sync::PresenceSubscriptions,
     expanded: Tracked<HashSet<String>, { feeds::SIDEBAR }>,
     selected: Tracked<Option<Selection>, { feeds::ALL }>,
     last_chat: Option<String>,
@@ -501,6 +504,13 @@ pub(crate) enum Msg {
     /// Found people, or the MRIs that could not be looked up.
     ProfilesLoaded(u64, Result<Vec<Person>, Vec<String>>),
     PresenceLoaded(u64, Result<Vec<Presence>, String>),
+    /// Whom UPS will push the presence of over `uri`; `purge` renewed them all.
+    PresenceSubscribed {
+        generation: u64,
+        uri: String,
+        purge: bool,
+        result: Result<Vec<String>, String>,
+    },
 }
 impl App {
     fn empty() -> Self {
@@ -570,6 +580,7 @@ impl App {
             presence: Tracked::new(HashMap::new()),
             presence_asked: None,
             presence_asked_for: HashSet::new(),
+            presence_subscriptions: Default::default(),
             expanded: Tracked::new(HashSet::new()),
             selected: Tracked::new(None),
             last_chat: None,
@@ -845,6 +856,7 @@ impl App {
             presence,
             presence_asked: _,
             presence_asked_for: _,
+            presence_subscriptions: _,
             expanded,
             selected,
             last_chat: _,
@@ -946,12 +958,15 @@ impl App {
         }
         self.roster_names.take();
         self.calls.in_call.set(self.call_in_progress());
+        let call_presence = self.call_presence();
+        let call_presence = self.sync_call_presence(call_presence);
         if !self.call_in_progress() && self.notifications.muted_in_call() {
             // "Mute notifications during this meeting" ends with the call.
             self.notifications.end_call();
         }
         Task::batch([
             Task(jobs),
+            call_presence,
             self.refresh_link_preview(),
             self.load_images(),
             self.check_file_sites(),
@@ -1082,36 +1097,15 @@ impl App {
     /// Periodic refresh; with a live push channel it only redraws the time, and coming to the front reloads the open conversation.
     fn tick(&mut self, foreground: bool) -> Task<Msg> {
         let renewal = self.renew_if_due();
-        let active = self.notifications.active;
         Task::batch([
             renewal,
             self.warm_tokens(),
-            self.presence_heartbeat(active),
-            self.load_presence(),
+            self.presence_heartbeat(false),
+            self.sync_presence(),
             self.refresh_views(foreground),
             // Rosters that failed are asked again here; people are, after every message.
             self.resolve_chats(),
         ])
-    }
-    /// Polls `getpresence` even with push, as the web client polls what Trouter cannot subscribe.
-    /// People not asked for last time, such as the authors of a chat just opened, are asked for at once.
-    fn load_presence(&mut self) -> Task<Msg> {
-        const EVERY: Duration = Duration::from_secs(120);
-        let Some(client) = self.client.clone() else {
-            return Task::none();
-        };
-        let mris = self.presence_targets();
-        let recent = self.presence_asked.is_some_and(|at| at.elapsed() < EVERY);
-        if mris.is_empty() || recent && mris.iter().all(|m| self.presence_asked_for.contains(m)) {
-            return Task::none();
-        }
-        self.presence_asked = Some(std::time::Instant::now());
-        self.presence_asked_for = mris.iter().cloned().collect();
-        let generation = self.generation;
-        Task::perform(
-            async move { client.presences(&mris).await.map_err(|e| e.to_string()) },
-            move |result| Msg::PresenceLoaded(generation, result),
-        )
     }
     /// The other person of each direct chat, the user (the status menu shows them), and in the open
     /// conversation the authors of its messages and the members of a group chat. Channel rosters
@@ -1138,6 +1132,32 @@ impl App {
         mris.sort();
         mris.dedup();
         mris
+    }
+    /// Marks `selection` read up to its last message, unless the user kept it unread.
+    fn mark_read(&self, selection: Selection) -> Task<Msg> {
+        let last = if selection.is_channel() {
+            // Posts and their loaded replies; ids are arrival times.
+            self.conv
+                .posts()
+                .iter()
+                .flat_map(|p| &p.messages)
+                .max_by_key(|m| m.id.parse::<i64>().unwrap_or(0))
+        } else {
+            self.conv.messages().last()
+        };
+        match last {
+            Some(last) if !self.kept_unread.contains(selection.id()) => {
+                Task::done(Msg::MarkRead(selection, last.id.clone()))
+            }
+            _ => Task::none(),
+        }
+    }
+    /// Back in sight: the open conversation is read, as `useConsumptionHorizon` once the client is active.
+    pub(crate) fn mark_open_read(&self) -> Task<Msg> {
+        match &*self.selected {
+            Some(selection) => self.mark_read(selection.clone()),
+            None => Task::none(),
+        }
     }
     fn refresh_views(&mut self, foreground: bool) -> Task<Msg> {
         // What moves with time: a pause may have ended, a typer timed out, the calendar, calls and loading flags.
@@ -1432,6 +1452,7 @@ impl App {
             | Msg::ReadMarked(g, _)
             | Msg::ProfilesLoaded(g, _)
             | Msg::PresenceLoaded(g, _)
+            | Msg::PresenceSubscribed { generation: g, .. }
             | Msg::MyProfileLoaded(g, _)
                 if g != self.generation =>
             {
@@ -1911,26 +1932,12 @@ impl App {
                         self.chats[i] = chat;
                     }
                 }
-                let presence = self.load_presence();
-                let last = if selection.is_channel() {
-                    // Posts and their loaded replies; ids are arrival times.
-                    self.conv
-                        .posts()
-                        .iter()
-                        .flat_map(|p| &p.messages)
-                        .max_by_key(|m| m.id.parse::<i64>().unwrap_or(0))
-                } else {
-                    self.conv.messages().last()
-                };
-                if let Some(last) = last
-                    && !self.kept_unread.contains(selection.id())
-                {
-                    return Task::batch([
-                        presence,
-                        Task::done(Msg::MarkRead(selection, last.id.clone())),
-                    ]);
+                let presence = self.sync_presence();
+                // `enableConsumptionHorizonClientStateCheck`: read only while the user can see it.
+                if !self.client_active() {
+                    return presence;
                 }
-                presence
+                Task::batch([presence, self.mark_read(selection)])
             }
             Msg::MoreChats => {
                 if *self.loading_workspace {
@@ -2476,21 +2483,13 @@ impl App {
             Msg::PresenceLoaded(_, result) => {
                 // Without presence the chats only show no badge: no banner either.
                 if let Ok(found) = result {
-                    let me = self.me.to_ascii_lowercase();
-                    if let Some(mine) = found.iter().find(|p| p.mri.eq_ignore_ascii_case(&me)) {
-                        let mine = mine.clone();
-                        let _ = self.update_me(MeMsg::Loaded(self.generation, Ok(Some(mine))));
-                    }
-                    let found: HashMap<_, _> = found
-                        .into_iter()
-                        .map(|p| (p.mri.to_ascii_lowercase(), p))
-                        .collect();
-                    if *self.presence != found {
-                        *self.presence = found;
-                    }
+                    self.apply_presences(found, true);
                 }
                 Task::none()
             }
+            Msg::PresenceSubscribed {
+                uri, purge, result, ..
+            } => self.presence_subscribed(uri, purge, result),
             Msg::ProfilesLoaded(_, result) => {
                 // A failed lookup only leaves the generic name until it is asked again; it is not worth a banner.
                 let people = match result {

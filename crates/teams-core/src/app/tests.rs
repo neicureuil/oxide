@@ -1913,3 +1913,33 @@ fn a_quoted_answer_goes_out_as_the_web_clients_reply_quote() {
     let mut deleted = "<p>Oui</p>".to_owned();
     assert_eq!(app.reply_quote(&mut deleted), None, "the quote line was removed");
 }
+fn marks_read(task: &Task<Msg>) -> bool {
+    task.0
+        .iter()
+        .any(|job| matches!(job, crate::task::Job::Done(Msg::MarkRead(..))))
+}
+/// `enableConsumptionHorizonClientStateCheck`: a chat out of sight stays unread until the user looks again.
+#[tokio::test]
+async fn messages_arriving_out_of_sight_are_read_once_the_window_is_back() {
+    let mut h = super::harness::Harness::demo();
+    h.until("feed", |a| a.selected.is_some() && !a.conv.messages().is_empty() && !a.conv.loading()).await;
+    let selection = h.app.selected.clone().expect("a chat is open");
+    assert!(marks_read(&h.app.handle(Msg::FeedMerged(selection.clone()))));
+    let _ = h.app.update(Msg::Me(MeMsg::Activity { idle: false, hidden: true }));
+    assert!(!marks_read(&h.app.handle(Msg::FeedMerged(selection.clone()))));
+    assert!(marks_read(&h.app.handle(Msg::Me(MeMsg::Activity { idle: false, hidden: false }))));
+    // Idle at the desk is not reading either, but a call keeps the client very active.
+    let _ = h.app.update(Msg::Me(MeMsg::Activity { idle: true, hidden: false }));
+    assert!(!marks_read(&h.app.handle(Msg::FeedMerged(selection.clone()))));
+    let _ = h.app.sync_call_presence(me::CallPresence::InCall);
+    assert!(marks_read(&h.app.handle(Msg::FeedMerged(selection))));
+}
+/// `publishPresenceWithCallState` runs only when the call's state changes.
+#[tokio::test]
+async fn the_endpoint_is_published_again_only_when_the_call_state_changes() {
+    let mut h = super::harness::Harness::demo();
+    h.until("signed in", |a| a.client.is_some()).await;
+    assert!(!h.app.sync_call_presence(me::CallPresence::Presenting).0.is_empty());
+    assert!(h.app.sync_call_presence(me::CallPresence::Presenting).0.is_empty());
+    assert!(!h.app.sync_call_presence(me::CallPresence::None).0.is_empty());
+}

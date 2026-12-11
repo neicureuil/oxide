@@ -109,3 +109,15 @@ pub(crate) fn announce(text: &str) {
         );
     }
 }
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
+}
+
+/// No input for 5 minutes (`appIdleTimeoutInMs`), as `IdleTracker.swift`; a locked session gets there too.
+pub(crate) fn idle() -> bool {
+    // `kCGEventSourceStateCombinedSessionState` and `kCGAnyInputEventType`; needs no accessibility permission.
+    let quiet = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
+    quiet >= 300.0
+}

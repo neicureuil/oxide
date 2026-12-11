@@ -735,6 +735,12 @@ impl OxideCore {
             changed
         });
     }
+    /// No input for 5 minutes or the session locked (`idle`), the window out of sight (`hidden`).
+    /// Presence and read receipts follow it; banners still follow [`Self::set_active`].
+    pub fn set_user_activity(&self, idle: bool, hidden: bool) {
+        self.inner
+            .queue(Event::Msg(Msg::Me(app::me::MeMsg::Activity { idle, hidden })));
+    }
     /// File of a ready preview, handed over once: Swift keeps the only decoded copy.
     pub fn take_image(&self, src: String) -> Option<ImageData> {
         let (width, height, data) = lock(&self.inner.handoff).take_image(&src)?;

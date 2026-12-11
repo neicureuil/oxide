@@ -16,6 +16,26 @@ const PROPAGATION: Duration = Duration::from_secs(30);
 /// "Never" for a note, as the web client writes it.
 const NEVER: &str = "9999-12-31T00:00:00.000Z";
 
+/// What the presence endpoint says of a call, as `callingClientStateEvent` sets it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum CallPresence {
+    #[default]
+    None,
+    InCall,
+    /// In a call and sharing the screen.
+    Presenting,
+}
+impl CallPresence {
+    /// `(availability, activity)` of `publishPresenceWithCallState`.
+    fn wire(self) -> (&'static str, &'static str) {
+        match self {
+            Self::None => ("Available", "Available"),
+            Self::InCall => ("Busy", "InACall"),
+            Self::Presenting => ("DoNotDisturb", "Presenting"),
+        }
+    }
+}
+
 /// A status the user can pick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum MyStatus {
@@ -165,6 +185,8 @@ pub(crate) enum MeMsg {
     Loaded(u64, Result<Option<Presence>, String>),
     /// The endpoint was published (`true`) or its heartbeat sent (`false`).
     Endpoint(u64, bool, Result<(), (String, bool)>),
+    /// The machine is idle or locked (`idle`), the window out of sight (`hidden`).
+    Activity { idle: bool, hidden: bool },
     RepliesLoaded(u64, Result<AutomaticReplies, String>),
     RepliesSaved(u64, OutOfOffice, Result<(), String>),
 }
@@ -181,6 +203,11 @@ pub(crate) struct MeState {
     endpoint: String,
     published: bool,
     heartbeat: Option<std::time::Instant>,
+    /// No input for 5 minutes, or the session locked: `machineState` is not `Active`.
+    idle: bool,
+    /// The window is minimized, hidden or covered: the open conversation is out of sight.
+    hidden: bool,
+    call: CallPresence,
 }
 
 impl App {
@@ -275,11 +302,12 @@ impl App {
                 let publish = !me.published;
                 me.published = true;
                 let setup = client.clone();
+                let state = me.call.wire();
                 let ready = {
                     let endpoint = endpoint.clone();
                     async move {
                         if publish {
-                            let _ = setup.publish_endpoint(&endpoint).await;
+                            let _ = setup.publish_endpoint(&endpoint, state).await;
                         }
                     }
                 };
@@ -333,13 +361,42 @@ impl App {
                 )
             }
             MeMsg::Endpoint(_, published, result) => {
-                if let Err((_, gone)) = result {
-                    // A forgotten endpoint is published again on the next tick.
-                    if gone || published {
+                match result {
+                    // UPS forgot the endpoint: create it again at once, as `postHeartbeat` does.
+                    Err((_, true)) if !published => {
                         self.me_state.published = false;
+                        self.presence_heartbeat(true)
                     }
+                    // A failed publication is tried again on the next heartbeat.
+                    Err(_) if published => {
+                        self.me_state.published = false;
+                        Task::none()
+                    }
+                    _ => Task::none(),
                 }
-                Task::none()
+            }
+            MeMsg::Activity { idle, hidden } => {
+                let was_reading = self.client_active();
+                let me = &mut *self.me_state;
+                let became_active = me.idle && !idle;
+                let changed = me.idle != idle;
+                (me.idle, me.hidden) = (idle, hidden);
+                let read = if !was_reading && self.client_active() {
+                    self.mark_open_read()
+                } else {
+                    Task::none()
+                };
+                if !changed {
+                    return read;
+                }
+                // `processAppStateChange`: a heartbeat at once, and back at the desk the endpoint is Available again.
+                let republish = became_active && self.me_state.call == CallPresence::None;
+                Task::batch([
+                    read,
+                    self.presence_heartbeat(true),
+                    if republish { self.publish_call_presence() } else { Task::none() },
+                    if became_active { self.resubscribe_on_active() } else { Task::none() },
+                ])
             }
             MeMsg::Saved(_, result) => {
                 let me = &mut *self.me_state;
@@ -396,32 +453,59 @@ impl App {
     pub(crate) fn publish_presence_endpoint(&mut self) -> Task<Msg> {
         self.me_state.published = false;
         self.me_state.heartbeat = None;
-        self.presence_heartbeat(true)
+        self.presence_heartbeat(false)
     }
-    /// Keeps the endpoint alive (`activityReporting: Direct` heartbeat), republishing it when UPS forgot it.
-    pub(crate) fn presence_heartbeat(&mut self, active: bool) -> Task<Msg> {
+    /// `clientState` is Active or VeryActive: the open conversation is in sight of a user at the desk, or a call is on.
+    pub(crate) fn client_active(&self) -> bool {
+        let me = &*self.me_state;
+        me.call != CallPresence::None || !(me.idle || me.hidden)
+    }
+    /// Says on the endpoint that a call started, a share began or the call ended, as `publishPresenceWithCallState`.
+    pub(crate) fn sync_call_presence(&mut self, call: CallPresence) -> Task<Msg> {
+        if self.me_state.call == call {
+            return Task::none();
+        }
+        self.me_state.call = call;
+        self.publish_call_presence()
+    }
+    /// PUTs the endpoint with the call's state; UPS creates it if it was forgotten.
+    fn publish_call_presence(&mut self) -> Task<Msg> {
         let Some(client) = self.client.clone() else {
             return Task::none();
         };
         let generation = self.generation;
         let me = &mut *self.me_state;
         let endpoint = me.endpoint().to_owned();
-        if me.heartbeat.is_some_and(|at| at.elapsed() < HEARTBEAT) {
+        let state = me.call.wire();
+        me.published = true;
+        Task::perform(
+            async move {
+                client
+                    .publish_endpoint(&endpoint, state)
+                    .await
+                    .map_err(|e| (e.to_string(), false))
+            },
+            move |r| Msg::Me(MeMsg::Endpoint(generation, true, r)),
+        )
+    }
+    /// Keeps the endpoint alive (`activityReporting: Direct` heartbeat), republishing it when UPS forgot it.
+    /// `now` skips the 120 s wait, as on a change of activity.
+    pub(crate) fn presence_heartbeat(&mut self, now: bool) -> Task<Msg> {
+        let Some(client) = self.client.clone() else {
+            return Task::none();
+        };
+        let generation = self.generation;
+        let me = &mut *self.me_state;
+        if !now && me.heartbeat.is_some_and(|at| at.elapsed() < HEARTBEAT) {
             return Task::none();
         }
         me.heartbeat = Some(std::time::Instant::now());
         if !me.published {
-            me.published = true;
-            return Task::perform(
-                async move {
-                    client
-                        .publish_endpoint(&endpoint)
-                        .await
-                        .map_err(|e| (e.to_string(), false))
-                },
-                move |r| Msg::Me(MeMsg::Endpoint(generation, true, r)),
-            );
+            return self.publish_call_presence();
         }
+        let endpoint = me.endpoint().to_owned();
+        // `isAppActive` of a desktop client: the machine is in use.
+        let active = !me.idle;
         Task::perform(
             async move {
                 client
@@ -434,6 +518,10 @@ impl App {
             },
             move |r| Msg::Me(MeMsg::Endpoint(generation, false, r)),
         )
+    }
+    /// This app's presence endpoint id, the one subscriptions belong to.
+    pub(crate) fn presence_endpoint_id(&mut self) -> String {
+        self.me_state.endpoint().to_owned()
     }
     /// The endpoint to remove when signing out, if one was published.
     pub(crate) fn presence_endpoint(&self) -> Option<String> {

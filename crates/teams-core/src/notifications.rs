@@ -401,6 +401,10 @@ impl NotificationsState {
     pub(crate) fn push_live(&self) -> bool {
         self.push.live()
     }
+    /// Hurries the chat push channel after a network change or a wake-up.
+    pub(crate) fn wake_push(&self) {
+        self.push.wake();
+    }
     pub(crate) fn muted_in_call(&self) -> bool {
         self.muted_in_call
     }
@@ -901,29 +905,35 @@ impl App {
     }
 
     fn messaging_event(&mut self, event: RealtimeEvent) -> Task<Msg> {
-        let mut catch_up = false;
+        let mut follow_up = Task::none();
         let change = match Incoming::from(event) {
             Incoming::Change(change) => change,
+            Incoming::Request(request) if request.path.starts_with(teams_realtime::PRESENCE_PATH) => {
+                return self.presence_pushed(&request.body);
+            }
             Incoming::Request(request) => return self.pushed_message(&request),
             // Pushes were dropped: reload what they would have changed.
-            Incoming::MessageLoss => return self.catch_up(),
+            Incoming::MessageLoss => return Task::batch([self.catch_up(), self.presence_lost()]),
             Incoming::Diagnostic(_) => return Task::none(),
         };
+        if change.drops_socket() {
+            self.presence_disconnected();
+        }
         self.notifications.status = match self.notifications.push.apply(&PUSH_TEXTS, change) {
             Transition::Registered { status, resumed } => {
                 // Pushes sent while the channel was down are lost: catch up once, then ticks stop polling.
-                catch_up = resumed;
+                if resumed {
+                    follow_up = self.catch_up();
+                }
                 status
             }
-            Transition::Connected { status, .. }
-            | Transition::Down(status)
-            | Transition::Stopped(status) => status,
+            Transition::Connected { surl, status } => {
+                follow_up = self.presence_connected(&surl);
+                status
+            }
+            Transition::Down(status) | Transition::Stopped(status) => status,
         };
-        if catch_up {
-            self.catch_up()
-        } else {
-            Task::none()
-        }
+        follow_up
     }
 
     /// One `EventMessage` POSTed to `/messaging` (or a long-poll style batch).

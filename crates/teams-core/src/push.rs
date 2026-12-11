@@ -33,6 +33,13 @@ pub(crate) enum Incoming {
 /// An event that changes the channel's state, for [`PushChannel::apply`].
 pub(crate) struct Change(RealtimeEvent);
 
+impl Change {
+    /// The socket is gone, not only the registration: what was pushed to its URL is lost.
+    pub(crate) fn drops_socket(&self) -> bool {
+        matches!(self.0, RealtimeEvent::Disconnected { .. } | RealtimeEvent::Fatal(_))
+    }
+}
+
 impl From<RealtimeEvent> for Incoming {
     fn from(event: RealtimeEvent) -> Self {
         match event {
@@ -69,6 +76,8 @@ pub(crate) struct PushChannel {
     pub(crate) endpoint: String,
     /// Connected and registered: pushes arrive.
     live: bool,
+    /// Hurries the channel after a network change or a wake-up.
+    wake: Arc<tokio::sync::Notify>,
 }
 
 impl PushChannel {
@@ -77,6 +86,10 @@ impl PushChannel {
     }
     pub(crate) fn live(&self) -> bool {
         self.live
+    }
+    /// The network changed or the Mac woke up: retry at once if waiting, check the socket if connected.
+    pub(crate) fn wake(&self) {
+        self.wake.notify_one();
     }
     /// Stops the channel; whether it was running.
     pub(crate) fn halt(&mut self) -> bool {
@@ -95,6 +108,7 @@ impl PushChannel {
             self.endpoint = uuid::Uuid::new_v4().to_string();
         }
         let config = config(self.endpoint.clone());
+        self.wake = config.wake.clone();
         let (stop, stopped) = tokio::sync::watch::channel(false);
         self.stop = Some(stop);
         self.live = false;

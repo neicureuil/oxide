@@ -20,21 +20,48 @@ use crate::{PushedRequest, RealtimeConfig, RealtimeEvent, Sink};
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) TeamsRust/0.1";
 /// Version of the web Trouter library whose behaviour this mirrors.
 const LIB_VERSION: &str = "2026.05.01.1";
-/// `userActivitySecondResendDelayMs`: the web client sends its activity twice once connected.
-const USER_ACTIVITY_RESEND: Duration = Duration::from_secs(10);
+/// The web client sends its activity twice once connected, the second after the first is acknowledged.
+const USER_ACTIVITY_SENDS: u32 = 2;
 
-/// Always active, like a web client in use; an endpoint of unknown activity may get pushes late.
-fn user_activity() -> Value {
-    json!({"state": "active", "cv": LIB_VERSION})
+/// Correlation vector of the activity state: a random base, extended by one at each send.
+struct CorrelationVector {
+    base: String,
+    extension: u32,
 }
 
-fn user_activity_event(id: u64) -> Packet {
-    Packet::event(Some(id), "user.activity", &[user_activity()])
+impl CorrelationVector {
+    /// 21 base64 characters and one of `AQgw`, as `createCorrelationVectorBase`.
+    fn new() -> Self {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0987654321/+";
+        let random = [uuid::Uuid::new_v4().into_bytes(), uuid::Uuid::new_v4().into_bytes()].concat();
+        let mut base: String = random[..21]
+            .iter()
+            .map(|b| ALPHABET[usize::from(b % 64)] as char)
+            .collect();
+        base.push(b"AQgw"[usize::from(random[21] % 4)] as char);
+        Self { base, extension: 0 }
+    }
+
+    /// `increaseCvAndGetEventObject`: always active, like a web client in use (Direct presence reporting).
+    fn next_activity(&mut self) -> Value {
+        self.extension += 1;
+        json!({"state": "active", "cv": format!("{}.{}", self.base, self.extension)})
+    }
+}
+
+/// A `user.activity` waiting for its acknowledgement.
+struct PendingActivity {
+    id: u64,
+    deadline: tokio::time::Instant,
+    /// Sends left after this one.
+    remaining: u32,
 }
 
 enum Failure {
-    /// Worth retrying after a backoff.
+    /// Worth retrying after a backoff: network error, timeout or server error.
     Retry(String),
+    /// The service answered with a client error: the registrar retries much later.
+    Refused(String),
     Fatal(String),
 }
 
@@ -52,6 +79,7 @@ enum Exit {
 struct Cache {
     connectparams: Option<Map<String, Value>>,
     reconnect_url: Option<Url>,
+    /// Connected client id, from the allocation or `trouter.connected`.
     ccid: String,
     last_dup: Option<Instant>,
 }
@@ -61,6 +89,7 @@ struct Allocation {
     surl: String,
     ttl: u64,
     connectparams: Map<String, Value>,
+    ccid: Option<String>,
 }
 
 struct Connection<'a, A> {
@@ -223,7 +252,12 @@ impl<A: Authenticator> Connection<'_, A> {
                 continue;
             }
             if !response.status().is_success() {
-                return Err(Failure::Retry(tf!("realtime.trouter.http", service = name, status = response.status().as_u16())));
+                let reason = tf!("realtime.trouter.http", service = name, status = response.status().as_u16());
+                return Err(if response.status().is_server_error() {
+                    Failure::Retry(reason)
+                } else {
+                    Failure::Refused(reason)
+                });
             }
             return Ok(response);
         }
@@ -284,10 +318,12 @@ impl<A: Authenticator> Connection<'_, A> {
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default(),
+            ccid: text("ccid").filter(|c| !c.is_empty()),
         })
     }
 
-    fn socket_query(&self, url: &mut Url, allocation: &Allocation, ccid: &str) {
+    /// `activity`: the `userActivity` JSON, absent while the state is unknown.
+    fn socket_query(&self, url: &mut Url, allocation: &Allocation, ccid: &str, activity: Option<&str>) {
         let mut query = url.query_pairs_mut();
         append_params(&mut query, &allocation.connectparams);
         let timeout = self.config.timing.ping_interval.as_secs().to_string();
@@ -299,16 +335,18 @@ impl<A: Authenticator> Connection<'_, A> {
             .append_pair("epid", &self.config.endpoint_id)
             .append_pair("ccid", ccid)
             .append_pair("cor_id", &self.config.session_id)
-            .append_pair("con_num", &self.con_num())
-            .append_pair("userActivity", &user_activity().to_string());
+            .append_pair("con_num", &self.con_num());
+        if let Some(activity) = activity {
+            query.append_pair("userActivity", activity);
+        }
     }
 
     /// socket.io 0.9 handshake: `sid:heartbeat:close:transports`.
-    async fn handshake(&self, allocation: &Allocation, ccid: &str) -> Result<Handshake, Failure> {
+    async fn handshake(&self, allocation: &Allocation, ccid: &str, activity: Option<&str>) -> Result<Handshake, Failure> {
         let mut url = allocation.socketio.join("socket.io/1/").map_err(|_| {
             Failure::Retry(t("realtime.trouter.invalid_socket_io_url").into())
         })?;
-        self.socket_query(&mut url, allocation, ccid);
+        self.socket_query(&mut url, allocation, ccid, activity);
         url.query_pairs_mut()
             .append_pair("t", &now_ms().to_string());
         let body = self
@@ -332,11 +370,12 @@ impl<A: Authenticator> Connection<'_, A> {
         &self,
         allocation: &Allocation,
         ccid: &str,
+        activity: Option<&str>,
         handshake: &Handshake,
     ) -> Result<Link, Failure> {
         let sid = &handshake.sid;
         if handshake.websocket {
-            match self.websocket(allocation, ccid, sid).await {
+            match self.websocket(allocation, ccid, activity, sid).await {
                 Ok(socket) => return Ok(Link::WebSocket(Box::new(socket))),
                 Err(error) if !handshake.polling => return Err(error),
                 Err(_) => {}
@@ -348,7 +387,7 @@ impl<A: Authenticator> Connection<'_, A> {
             .map_err(|_| {
                 Failure::Retry(t("realtime.trouter.invalid_socket_io_url").into())
             })?;
-        self.socket_query(&mut url, allocation, ccid);
+        self.socket_query(&mut url, allocation, ccid, activity);
         let headers = self.headers(Service::Trouter).await?;
         Ok(Link::Polling(Polling::start(
             self.http.clone(),
@@ -362,6 +401,7 @@ impl<A: Authenticator> Connection<'_, A> {
         &self,
         allocation: &Allocation,
         ccid: &str,
+        activity: Option<&str>,
         sid: &str,
     ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Failure> {
         let mut url = allocation.socketio.clone();
@@ -371,7 +411,7 @@ impl<A: Authenticator> Connection<'_, A> {
             .map_err(|_| {
                 Failure::Retry(t("realtime.trouter.invalid_websocket_url").into())
             })?;
-        self.socket_query(&mut url, allocation, ccid);
+        self.socket_query(&mut url, allocation, ccid, activity);
         let mut request = url.as_str().into_client_request().map_err(|_| {
             Failure::Retry(t("realtime.trouter.invalid_websocket_url").into())
         })?;
@@ -592,7 +632,7 @@ pub async fn run<A: Authenticator>(
                 sink(RealtimeEvent::Fatal(reason));
                 return;
             }
-            Err(Failure::Retry(reason)) => {
+            Err(Failure::Retry(reason) | Failure::Refused(reason)) => {
                 let delay = retries.failure(config.timing.max_backoff);
                 if retries.failures >= 3 {
                     cache.connectparams = None;
@@ -607,6 +647,8 @@ pub async fn run<A: Authenticator>(
         });
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
+            // Like `expediteIfPending` when the browser comes back online: retry now, from the first delay.
+            _ = config.wake.notified() => retries.failures = 0,
             _ = stop.changed() => return,
         }
     }
@@ -618,22 +660,36 @@ async fn session<A: Authenticator>(
     sink: &Sink,
     stop: &mut watch::Receiver<bool>,
 ) -> Result<Exit, Failure> {
-    let timing = &connection.config.timing;
+    let config = connection.config;
+    let timing = &config.timing;
     let allocation = connection.allocate(cache).await?;
     cache.connectparams = Some(allocation.connectparams.clone());
+    if let Some(ccid) = &allocation.ccid {
+        cache.ccid = ccid.clone();
+    }
     let ccid = cache.ccid.clone();
-    let handshake = connection.handshake(&allocation, &ccid).await?;
+    // A new vector per connection, extended once for the query as `buildSocketIoUrlParams` does.
+    let mut cv = CorrelationVector::new();
+    let activity = config
+        .report_activity
+        .then(|| cv.next_activity().to_string());
+    let handshake = connection
+        .handshake(&allocation, &ccid, activity.as_deref())
+        .await?;
     if let Ok(url) = allocation.socketio.join("v4/a") {
         cache.reconnect_url = Some(url);
     }
-    let mut link = connection.open(&allocation, &ccid, &handshake).await?;
+    let mut link = connection
+        .open(&allocation, &ccid, activity.as_deref(), &handshake)
+        .await?;
 
     let surl = allocation.surl.trim_end_matches('/').to_owned();
     let mut connected = false;
     let mut registered: Option<u64> = None;
+    let mut registration_failures = 0u32;
     let mut next_id = 0u64;
     let ping_timing = || {
-        if connection.config.in_call.get() {
+        if config.in_call.get() {
             let fast = crate::Timing::in_call();
             (
                 fast.ping_interval.min(timing.ping_interval),
@@ -646,22 +702,20 @@ async fn session<A: Authenticator>(
     let mut last_ping = tokio::time::Instant::now();
     let mut pong: Option<(u64, tokio::time::Instant)> = None;
     let mut register_at: Option<tokio::time::Instant> = None;
-    let mut activity_at: Option<tokio::time::Instant> = None;
+    // The next `user.activity` to send and how many follow it, then the one awaiting its ack.
+    let mut activity_at: Option<(tokio::time::Instant, u32)> = None;
+    let mut activity_ack: Option<PendingActivity> = None;
     let connect_deadline = tokio::time::Instant::now() + timing.connect_timeout;
     let far = Duration::from_secs(86400 * 365);
 
     loop {
+        let now = tokio::time::Instant::now();
         let ping_at = last_ping + ping_timing().0;
-        let pong_at = pong
-            .map(|(_, at)| at)
-            .unwrap_or_else(|| tokio::time::Instant::now() + far);
-        let renew_at = register_at.unwrap_or_else(|| tokio::time::Instant::now() + far);
-        let resend_at = activity_at.unwrap_or_else(|| tokio::time::Instant::now() + far);
-        let connect_at = if connected {
-            tokio::time::Instant::now() + far
-        } else {
-            connect_deadline
-        };
+        let pong_at = pong.map(|(_, at)| at).unwrap_or(now + far);
+        let renew_at = register_at.unwrap_or(now + far);
+        let resend_at = activity_at.map(|(at, _)| at).unwrap_or(now + far);
+        let ack_at = activity_ack.as_ref().map(|a| a.deadline).unwrap_or(now + far);
+        let connect_at = if connected { now + far } else { connect_deadline };
         tokio::select! {
             _ = stop.changed() => {
                 if registered.is_some() {
@@ -673,11 +727,19 @@ async fn session<A: Authenticator>(
             _ = tokio::time::sleep_until(connect_at) => {
                 return Err(Failure::Retry(t("realtime.trouter.trouter_didn_t_confirm_the_connection").into()));
             }
+            // Like `onPingResponseTimeout` and every missed response: reconnect without backoff.
             _ = tokio::time::sleep_until(pong_at) => {
-                return Ok(Exit::Reconnect { reason: t("realtime.trouter.trouter_ping_got_no_response").into(), immediate: false });
+                return Ok(Exit::Reconnect { reason: t("realtime.trouter.trouter_ping_got_no_response").into(), immediate: true });
+            }
+            _ = tokio::time::sleep_until(ack_at) => {
+                return Ok(Exit::Reconnect { reason: t("realtime.trouter.user_activity_not_acknowledged").into(), immediate: true });
             }
             // Re-read the ping interval: a call may have started since this sleep began.
-            _ = connection.config.in_call.changed(), if connected => {}
+            _ = config.in_call.changed(), if connected => {}
+            // After a wake-up or a network change the socket may be dead: check it now.
+            _ = config.wake.notified(), if connected && link.is_websocket() && pong.is_none() => {
+                last_ping = now.checked_sub(ping_timing().0).unwrap_or(now);
+            }
             // Application pings are a websocket feature; polling relies on heartbeats.
             _ = tokio::time::sleep_until(ping_at), if connected && link.is_websocket() => {
                 next_id += 1;
@@ -688,21 +750,33 @@ async fn session<A: Authenticator>(
                 last_ping = tokio::time::Instant::now();
             }
             _ = tokio::time::sleep_until(resend_at), if connected => {
-                activity_at = None;
+                let (_, remaining) = activity_at.take().unwrap_or((now, 0));
                 next_id += 1;
-                let packet = user_activity_event(next_id);
+                let packet = Packet::event(Some(next_id), "user.activity", &[cv.next_activity()]);
                 link.send(packet.encode()).await
                     .map_err(|e| Failure::Retry(tf!("realtime.trouter.trouter_send", error = e)))?;
+                activity_ack = Some(PendingActivity {
+                    id: next_id,
+                    deadline: tokio::time::Instant::now() + timing.user_activity_timeout,
+                    remaining,
+                });
             }
             _ = tokio::time::sleep_until(renew_at), if connected => {
                 match connection.register(&allocation.surl, allocation.ttl).await {
                     Ok(ttl) => {
+                        registration_failures = 0;
                         registered = Some(ttl);
                         register_at = Some(tokio::time::Instant::now() + Duration::from_secs(ttl.saturating_sub(30).max(30)));
                         sink(RealtimeEvent::Registered { ttl });
                     }
                     Err(Failure::Fatal(reason)) => return Err(Failure::Fatal(reason)),
                     Err(Failure::Retry(reason)) => {
+                        // `callRegistrar` retries network and server errors with its own backoff.
+                        registration_failures += 1;
+                        register_at = Some(tokio::time::Instant::now() + backoff(registration_failures - 1, timing.max_backoff));
+                        sink(RealtimeEvent::RegistrationFailed { reason });
+                    }
+                    Err(Failure::Refused(reason)) => {
                         register_at = Some(tokio::time::Instant::now() + timing.registration_retry);
                         sink(RealtimeEvent::RegistrationFailed { reason });
                     }
@@ -726,6 +800,12 @@ async fn session<A: Authenticator>(
                         Kind::Ack if pong.is_some_and(|(id, _)| packet.acked() == Some(id)) => {
                             pong = None;
                         }
+                        Kind::Ack if activity_ack.as_ref().is_some_and(|a| packet.acked() == Some(a.id)) => {
+                            let remaining = activity_ack.take().map_or(0, |a| a.remaining);
+                            if remaining > 0 {
+                                activity_at = Some((tokio::time::Instant::now() + timing.user_activity_resend, remaining - 1));
+                            }
+                        }
                         Kind::Disconnect => {
                             // Trouter puts the reason where socket.io 0.9 puts the endpoint.
                             let reason = if packet.data.is_empty() {
@@ -740,14 +820,14 @@ async fn session<A: Authenticator>(
                                 replies.push(Packet::new(Kind::Ack, id.to_string()));
                             }
                             let Ok(request) = serde_json::from_str::<Value>(&packet.data) else { continue };
-                            if connection.config.diagnostics {
+                            if config.diagnostics {
                                 sink(RealtimeEvent::ProtocolDiagnostic(format!("packet {:?} keys={:?} absolute-url={}",
                                     packet.kind,
                                     request.as_object().map(|o| o.keys().collect::<Vec<_>>()),
                                     request.get("url").and_then(Value::as_str).is_some_and(|url| Url::parse(url).is_ok()))));
                             }
                             let status = match pushed(&request, &allocation.surl) {
-                                Some(push) if connection.config.paths.iter().any(|p| push.path.starts_with(p.as_str())) => {
+                                Some(push) if config.paths.iter().any(|p| push.path.starts_with(p.as_str())) => {
                                     sink(RealtimeEvent::Request(push));
                                     200
                                 }
@@ -762,11 +842,11 @@ async fn session<A: Authenticator>(
                                     if let Some(ccid) = args.first().and_then(|a| a.get("ccid")).and_then(Value::as_str) {
                                         cache.ccid = ccid.to_owned();
                                     }
+                                    // Later long polls tell Trouter the session is up, as the web client's query does.
+                                    link.mark_connected();
                                     // Like the web client: only once Trouter confirms; over polling the query carries it.
-                                    if link.is_websocket() {
-                                        next_id += 1;
-                                        replies.push(user_activity_event(next_id));
-                                        activity_at = Some(tokio::time::Instant::now() + USER_ACTIVITY_RESEND);
+                                    if activity.is_some() && link.is_websocket() {
+                                        activity_at = Some((tokio::time::Instant::now(), USER_ACTIVITY_SENDS - 1));
                                     }
                                 }
                                 "trouter.reconnect" => {

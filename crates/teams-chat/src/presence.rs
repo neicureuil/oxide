@@ -15,6 +15,9 @@ const FORCE_AVAILABILITY: &str = "v1/me/forceavailability/";
 const PUBLISH_NOTE: &str = "v1/me/publishnote";
 const ENDPOINTS: &str = "v1/me/endpoints/";
 const REPORT_ACTIVITY: &str = "v1/me/reportmyactivity/";
+const SUBSCRIPTIONS: &str = "v1/pubsub/subscriptions/";
+/// `SubscriptionStatus.Success`: UPS pushes this person's presence over Trouter.
+const SUBSCRIBED: u32 = 20200;
 /// `deviceType` of a native client; the web client uses `Web` in a browser.
 const DEVICE_TYPE: &str = "Desktop";
 /// `statusNoteLimit`.
@@ -140,41 +143,43 @@ impl<A: Authenticator> ChatClient<A> {
                     endpoint: "getPresence",
                     source,
                 })?;
-            found.extend(entries.into_iter().filter_map(|entry| {
-                if entry.status.is_some_and(|s| s != OK) {
-                    return None;
-                }
-                let presence = entry.presence?;
-                Some(Presence {
-                    mri: entry.mri,
-                    availability: presence.availability?,
-                    activity: presence.activity,
-                    out_of_office: presence
-                        .calendar_data
-                        .as_ref()
-                        .is_some_and(|c| c.is_out_of_office),
-                    out_of_office_note: presence
-                        .calendar_data
-                        .and_then(|c| c.out_of_office_note?.message)
-                        .filter(|m| !m.trim().is_empty()),
-                    note_expiry: presence.note.as_ref().and_then(|n| n.expiry.clone()),
-                    note: presence
-                        .note
-                        .and_then(|n| n.message)
-                        .filter(|m| !m.trim().is_empty()),
-                    forced_expiry: presence.forced_availability.and_then(|f| f.expiry),
-                })
-            }));
+            found.extend(entries.into_iter().filter_map(Entry::presence));
         }
         Ok(found)
     }
 
+    /// Asks UPS to push the presence of `mris` to `trouter_uri`; returns those it will push.
+    pub async fn subscribe_presences(
+        &self,
+        endpoint: &str,
+        trouter_uri: &str,
+        purge: bool,
+        mris: &[String],
+    ) -> Result<Vec<String>, Error> {
+        let body = json!({
+            "trouterUri": trouter_uri,
+            "shouldPurgePreviousSubscriptions": purge,
+            "subscriptionsToAdd": mris.iter().map(|mri| json!({ "mri": mri, "source": "ups" })).collect::<Vec<_>>(),
+            "subscriptionsToRemove": [],
+        });
+        let path = format!("{SUBSCRIPTIONS}{endpoint}");
+        let bytes = self
+            .presence_request(Method::POST, &path, Some(body), Some(endpoint))
+            .await?;
+        subscribed(&bytes)
+    }
+
     /// Registers a presence endpoint: UPS keeps the user online and a chosen status only while one lives.
-    pub async fn publish_endpoint(&self, endpoint: &str) -> Result<(), Error> {
+    /// `state` is `(availability, activity)`, as `publishPresenceWithCallState` sets it during a call.
+    pub async fn publish_endpoint(
+        &self,
+        endpoint: &str,
+        (availability, activity): (&str, &str),
+    ) -> Result<(), Error> {
         let body = json!({
             "id": endpoint,
-            "availability": "Available",
-            "activity": "Available",
+            "availability": availability,
+            "activity": activity,
             "activityReporting": "Direct",
             "deviceType": DEVICE_TYPE,
         });
@@ -330,6 +335,7 @@ impl<A: Authenticator> ChatClient<A> {
                     REPORT_ACTIVITY => "reportMyActivity",
                     FORCE_AVAILABILITY => "setMyStatus",
                     PUBLISH_NOTE => "publishNote",
+                    _ if path.starts_with(SUBSCRIPTIONS) => "subscribePresence",
                     _ => "endpoints",
                 },
                 status,
@@ -338,6 +344,77 @@ impl<A: Authenticator> ChatClient<A> {
         }
         Ok(bytes.to_vec())
     }
+}
+
+impl Entry {
+    /// The presence of an entry UPS knows, `None` otherwise.
+    fn presence(self) -> Option<Presence> {
+        if self.status.is_some_and(|s| s != OK) {
+            return None;
+        }
+        let presence = self.presence?;
+        Some(Presence {
+            mri: self.mri,
+            availability: presence.availability?,
+            activity: presence.activity,
+            out_of_office: presence
+                .calendar_data
+                .as_ref()
+                .is_some_and(|c| c.is_out_of_office),
+            out_of_office_note: presence
+                .calendar_data
+                .and_then(|c| c.out_of_office_note?.message)
+                .filter(|m| !m.trim().is_empty()),
+            note_expiry: presence.note.as_ref().and_then(|n| n.expiry.clone()),
+            note: presence
+                .note
+                .and_then(|n| n.message)
+                .filter(|m| !m.trim().is_empty()),
+            forced_expiry: presence.forced_availability.and_then(|f| f.expiry),
+        })
+    }
+}
+
+/// Presences UPS pushed on `/unifiedPresenceService`: `{"presence": [entry…]}` or a single entry.
+pub fn pushed_presences(body: &str) -> Result<Vec<Presence>, Error> {
+    let decode = |source| Error::Decode {
+        endpoint: "unifiedPresenceService",
+        source,
+    };
+    let value: serde_json::Value = serde_json::from_str(body).map_err(decode)?;
+    let entries = match value.get("presence") {
+        Some(serde_json::Value::Array(entries)) => entries.clone(),
+        Some(entry @ serde_json::Value::Object(_)) => vec![entry.clone()],
+        _ => {
+            let shape = crate::fun::shape(&value);
+            return Err(decode(serde::de::Error::custom(format!("unexpected answer {shape}"))));
+        }
+    };
+    let entries: Vec<Entry> = serde_json::from_value(entries.into()).map_err(decode)?;
+    Ok(entries.into_iter().filter_map(Entry::presence).collect())
+}
+
+/// MRIs of `addStatuses` with `Success`; the others are left to polling, as `gatherSubscriptionResults`.
+fn subscribed(bytes: &[u8]) -> Result<Vec<String>, Error> {
+    let decode = |source| Error::Decode {
+        endpoint: "subscribePresence",
+        source,
+    };
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(decode)?;
+    let Some(statuses) = value.get("addStatuses").and_then(|s| s.as_array()) else {
+        let shape = crate::fun::shape(&value);
+        return Err(decode(serde::de::Error::custom(format!("unexpected answer {shape}"))));
+    };
+    // `status` comes as a number or a string (`parseInt`).
+    let status = |s: &serde_json::Value| match s {
+        serde_json::Value::String(s) => s.parse().ok(),
+        s => s.as_u64(),
+    };
+    Ok(statuses
+        .iter()
+        .filter(|s| s.get("status").and_then(status) == Some(u64::from(SUBSCRIBED)))
+        .filter_map(|s| Some(s.get("mri")?.as_str()?.to_owned()))
+        .collect())
 }
 
 /// `https://teams.microsoft.com/ups/emea/v1/…` → `…/ups/emea/`, on a Teams host only (bearer).
@@ -376,5 +453,24 @@ mod tests {
         );
         assert!(ups_base("https://teams.microsoft.com/api/chatsvc/emea/v1/").is_none());
         assert!(ups_base("https://attacker.example/ups/emea/v1/").is_none());
+    }
+    #[test]
+    fn pushed_presences_take_a_list_or_a_single_entry() {
+        let list = r#"{"presence":[{"mri":"8:orgid:a","status":20000,"presence":{"availability":"Busy","activity":"InACall"}},{"mri":"8:orgid:b","status":40400}]}"#;
+        let found = pushed_presences(list).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].availability, "Busy");
+        assert_eq!(found[0].activity.as_deref(), Some("InACall"));
+        let single = r#"{"presence":{"mri":"8:orgid:a","presence":{"availability":"Away"}}}"#;
+        assert_eq!(pushed_presences(single).unwrap()[0].availability, "Away");
+        let error = pushed_presences(r#"{"other":{"x":1}}"#).unwrap_err().to_string();
+        assert!(error.contains("other"), "{error}");
+    }
+    #[test]
+    fn only_successful_subscriptions_are_pushed() {
+        let answer = br#"{"addStatuses":[{"mri":"a","status":20200},{"mri":"b","status":"20200"},{"mri":"c","status":30010},{"mri":"d","status":40030}],"removeStatuses":[]}"#;
+        assert_eq!(subscribed(answer).unwrap(), ["a", "b"]);
+        let error = subscribed(br#"{"statuses":[]}"#).unwrap_err().to_string();
+        assert!(error.contains("statuses"), "{error}");
     }
 }

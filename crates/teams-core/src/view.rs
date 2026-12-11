@@ -2051,6 +2051,7 @@ mod sidebar_tests {
             Msg::ReadMarked(..) => "ReadMarked",
             Msg::ProfilesLoaded(..) => "ProfilesLoaded",
             Msg::PresenceLoaded(..) => "PresenceLoaded",
+            Msg::PresenceSubscribed { .. } => "PresenceSubscribed",
             Msg::Me(_) => "Me",
             Msg::ChatAdmin(_) => "ChatAdmin",
             Msg::TeamsAdmin(_) => "TeamsAdmin",

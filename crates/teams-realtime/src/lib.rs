@@ -11,6 +11,9 @@ use std::time::Duration;
 
 pub use trouter::run;
 
+/// Listener path of presence notifications (`registerListener(presenceListener$, "/unifiedPresenceService")`).
+pub const PRESENCE_PATH: &str = "/unifiedPresenceService";
+
 /// Static description of this endpoint, sent at allocation and registration.
 #[derive(Debug, Clone)]
 pub struct RealtimeConfig {
@@ -33,6 +36,10 @@ pub struct RealtimeConfig {
     pub timing: Timing,
     /// Set while a call is active: pings every 5 s so a dead socket is noticed quickly.
     pub in_call: Arc<CallFlag>,
+    /// Sends `user.activity`; the web calling stack leaves its Trouter in the `Unknown` state.
+    pub report_activity: bool,
+    /// Woken on network change or wake-up: skips a pending backoff and checks a live socket.
+    pub wake: Arc<tokio::sync::Notify>,
     /// Report every pushed packet's shape as [`RealtimeEvent::ProtocolDiagnostic`].
     pub diagnostics: bool,
 }
@@ -74,6 +81,8 @@ impl RealtimeConfig {
             paths: vec!["/".into()],
             timing: Timing::default(),
             in_call: Arc::default(),
+            report_activity: false,
+            wake: Arc::default(),
             diagnostics: true,
         }
     }
@@ -88,13 +97,15 @@ impl RealtimeConfig {
             client_version: teams_auth::client_version(),
             user_agent: "TeamsCDL".into(),
             platform: "Chrome".into(),
-            paths: vec!["/messaging".into()],
+            paths: vec!["/messaging".into(), PRESENCE_PATH.into()],
             timing: Timing {
                 // `maxBackoffMs` when `productName == "TeamsCDL"`.
                 max_backoff: Duration::from_secs(300),
                 ..Timing::default()
             },
             in_call: Arc::default(),
+            report_activity: true,
+            wake: Arc::default(),
             diagnostics: false,
         }
     }
@@ -109,8 +120,12 @@ pub struct Timing {
     pub max_backoff: Duration,
     /// Requested registration lifetime; renewed 30 s before it ends.
     pub registration_ttl: u64,
-    /// Delay before retrying a failed registration.
+    /// Delay before retrying a registration the registrar refused.
     pub registration_retry: Duration,
+    /// `userActivitySecondResendDelayMs`: the second `user.activity`, once the first is acknowledged.
+    pub user_activity_resend: Duration,
+    /// `userActivityResponseTimeoutMs`: without an acknowledgement the connection is renewed.
+    pub user_activity_timeout: Duration,
 }
 
 impl Default for Timing {
@@ -123,6 +138,8 @@ impl Default for Timing {
             max_backoff: Duration::from_secs(30),
             registration_ttl: 3600,
             registration_retry: Duration::from_secs(123),
+            user_activity_resend: Duration::from_secs(10),
+            user_activity_timeout: Duration::from_secs(10),
         }
     }
 }

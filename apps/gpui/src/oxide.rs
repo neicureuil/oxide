@@ -211,6 +211,18 @@ impl Oxide {
             }
         })
         .detach();
+        // Presence and read receipts follow the user at the desk; the window counts as in sight.
+        #[cfg(target_os = "macos")]
+        {
+            let core = core.clone();
+            cx.spawn(async move |_, cx| {
+                loop {
+                    core.set_user_activity(crate::platform_app::idle(), false);
+                    cx.background_executor().timer(std::time::Duration::from_secs(15)).await;
+                }
+            })
+            .detach();
+        }
         let signed_out = core.clone();
         // From the app menu, whatever has focus.
         gpui::App::on_action(cx, move |_: &SignOut, _| signed_out.send(Action::SignOut));

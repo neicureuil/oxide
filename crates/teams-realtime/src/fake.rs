@@ -31,6 +31,8 @@ pub struct Seen {
     pub origins: Vec<String>,
     /// Query strings of each handshake.
     pub handshakes: Vec<String>,
+    /// Query strings of each long poll.
+    pub poll_queries: Vec<String>,
 }
 
 struct Inner {
@@ -94,7 +96,7 @@ impl FakeTrouter {
     pub fn seen(&self) -> Seen {
         self.0.seen.lock().unwrap().clone()
     }
-    /// Whether pings are acknowledged; off makes the client reconnect.
+    /// Whether pings and other events are acknowledged; off makes the client reconnect.
     pub fn ack_pings(&self, ack: bool) {
         *self.0.ack_pings.lock().unwrap() = ack;
     }
@@ -229,9 +231,9 @@ async fn serve(fake: FakeTrouter, mut socket: WebSocket) {
                 let Some(Ok(Message::Text(text))) = frame else { return };
                 let text = text.to_string();
                 fake.0.seen.lock().unwrap().frames.push(text.clone());
-                // Ack pings, like Trouter: `5:<n>+::{"name":"ping"}` → `6:::<n>`.
+                // Ack events, like Trouter: `5:<n>+::{"name":"ping"}` → `6:::<n>`.
                 if let Some(packet) = crate::sio::Packet::decode(&text)
-                    && packet.event_parts().is_some_and(|(name, _)| name == "ping")
+                    && packet.event_parts().is_some()
                     && *fake.0.ack_pings.lock().unwrap()
                     && let Some(id) = packet.id
                 {
@@ -260,10 +262,15 @@ fn framed(packets: &[String]) -> String {
 }
 
 /// Long poll: the first one opens the session, later ones return queued frames or a noop.
-async fn poll(State(fake): State<FakeTrouter>, Path(_sid): Path<String>) -> String {
+async fn poll(
+    State(fake): State<FakeTrouter>,
+    Path(_sid): Path<String>,
+    RawQuery(query): RawQuery,
+) -> String {
     let first = {
         let mut seen = fake.0.seen.lock().unwrap();
         seen.polls += 1;
+        seen.poll_queries.push(query.unwrap_or_default());
         seen.polls == 1
     };
     if first {

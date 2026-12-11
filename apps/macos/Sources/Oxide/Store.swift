@@ -17,6 +17,7 @@ final class Store {
     @ObservationIgnored let incomingAlert = IncomingCallAlert()
     @ObservationIgnored let ringback = OutgoingRingback()
     @ObservationIgnored private let network = NetworkWatcher()
+    @ObservationIgnored private let idle = IdleTracker()
     /// False while no network path is usable: a banner says so.
     private(set) var online = true
     /// The app's store, for the app delegate (quitting during a call).
@@ -115,6 +116,9 @@ final class Store {
             if online && self.signedIn { self.send(.refresh) }
         }
         network.start()
+        // Presence and read receipts follow the user at the desk; banners still follow the front window.
+        idle.onCheck = { [weak self] idle, hidden in self?.core?.setUserActivity(idle: idle, hidden: hidden) }
+        idle.start()
         media.onEvent = { [weak self] event in
             switch event {
             case .localDescription(let callId, let sdp):

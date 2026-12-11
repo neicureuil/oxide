@@ -1467,6 +1467,8 @@ impl App {
             CallAction::NetworkChanged => {
                 // The old socket is likely dead: reconnect at once rather than wait for pings.
                 let restart = self.restart_realtime();
+                // The chat channel only hurries, as the web client's `expediteIfPending` when back online.
+                self.notifications.wake_push();
                 let ice = self
                     .call
                     .active
@@ -1644,6 +1646,16 @@ impl App {
     /// A call is ringing, connecting or connected.
     pub(crate) fn call_in_progress(&self) -> bool {
         self.call.active.as_ref().is_some_and(|c| c.ended.is_none())
+    }
+
+    /// What the presence endpoint says of the call: connected, and sharing the screen or not.
+    pub(crate) fn call_presence(&self) -> super::me::CallPresence {
+        use super::me::CallPresence;
+        match self.call.active.as_ref() {
+            Some(call) if call.in_phase(Phase::Connected) && call.screen => CallPresence::Presenting,
+            Some(call) if call.in_phase(Phase::Connected) => CallPresence::InCall,
+            _ => CallPresence::None,
+        }
     }
 
     fn hang_up(&mut self) -> Task<Msg> {

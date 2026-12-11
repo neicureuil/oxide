@@ -1,4 +1,6 @@
 //! socket.io 0.9 transports: websocket, or `xhr-polling` (long-poll GET receives, POST sends); both carry text frames.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -23,6 +25,8 @@ pub(crate) struct Polling {
     timeout: Duration,
     url: Url,
     headers: HeaderMap,
+    /// Set once Trouter confirmed the session: later requests add `connected=true`.
+    connected: Arc<AtomicBool>,
     frames: mpsc::UnboundedReceiver<Result<String, String>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -33,10 +37,14 @@ impl Drop for Polling {
     }
 }
 
-fn stamped(url: &Url) -> Url {
+fn stamped(url: &Url, connected: &AtomicBool) -> Url {
     let mut url = url.clone();
-    url.query_pairs_mut()
-        .append_pair("t", &crate::trouter::now_ms().to_string());
+    let mut query = url.query_pairs_mut();
+    if connected.load(Ordering::Relaxed) {
+        query.append_pair("connected", "true");
+    }
+    query.append_pair("t", &crate::trouter::now_ms().to_string());
+    drop(query);
     url
 }
 
@@ -49,12 +57,14 @@ impl Polling {
         headers: HeaderMap,
     ) -> Self {
         let (tx, frames) = mpsc::unbounded_channel();
+        let connected = Arc::new(AtomicBool::new(false));
         let task = tokio::spawn({
             let (http, url, headers) = (http.clone(), url.clone(), headers.clone());
+            let connected = connected.clone();
             async move {
                 loop {
                     let result = http
-                        .get(stamped(&url))
+                        .get(stamped(&url, &connected))
                         .headers(headers.clone())
                         .timeout(POLL_TIMEOUT)
                         .send()
@@ -79,6 +89,7 @@ impl Polling {
             timeout,
             url,
             headers,
+            connected,
             frames,
             task,
         }
@@ -87,7 +98,7 @@ impl Polling {
     async fn send(&self, text: String) -> Result<(), String> {
         let response = self
             .http
-            .post(stamped(&self.url))
+            .post(stamped(&self.url, &self.connected))
             .headers(self.headers.clone())
             .header("content-type", "text/plain;charset=UTF-8")
             .body(text)
@@ -106,6 +117,13 @@ impl Polling {
 impl Link {
     pub(crate) fn is_websocket(&self) -> bool {
         matches!(self, Link::WebSocket(_))
+    }
+
+    /// `query += "&connected=true"` after `trouter.connected`: only later long polls carry it.
+    pub(crate) fn mark_connected(&self) {
+        if let Link::Polling(polling) = self {
+            polling.connected.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Next text received (cancel-safe): `None` once the server closed, `Err` on a transport failure.

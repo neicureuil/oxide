@@ -2096,6 +2096,10 @@
     "fr": "Allocation Trouter illisible.",
     "en": "Unreadable Trouter allocation."
   },
+  "realtime.trouter.user_activity_not_acknowledged": {
+    "fr": "Trouter n’a pas confirmé l’activité de l’utilisateur.",
+    "en": "Trouter didn't acknowledge the user activity."
+  },
   "realtime.trouter.websocket_connection_timed_out": {
     "fr": "Délai de connexion websocket dépassé.",
     "en": "Websocket connection timed out."
