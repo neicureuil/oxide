@@ -159,6 +159,11 @@ pub trait Authenticator: Send + Sync {
         }
     }
 
+    /// `getAuthToken` of an app's `webApplicationInfo.resource`, for its bot's single sign-on.
+    fn sso_token(&self, _resource: &str) -> impl Future<Output = Result<String, AuthError>> + Send {
+        async { Err(AuthError::Failed(t("auth.lib.unsupported_resource").into())) }
+    }
+
     /// After a 401 from [`Self::authorize_resource`]: `true` if the token was renewed and a retry is worth it.
     fn on_resource_unauthorized(&self, _resource: &Url) -> impl Future<Output = bool> + Send {
         async { false }

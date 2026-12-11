@@ -37,6 +37,8 @@ pub struct MessageExtension {
     pub icon: Option<String>,
     /// The bot answering the invokes, without its `28:` prefix.
     pub bot_id: String,
+    /// `webApplicationInfo.resource` naming this bot: its searches sign in silently.
+    pub sso_resource: Option<String>,
     pub commands: Vec<ExtensionCommand>,
 }
 
@@ -121,13 +123,35 @@ fn extension(app: &Value) -> Option<MessageExtension> {
     if commands.is_empty() {
         return None;
     }
+    let bot_id = text(me, "botId")?.trim_start_matches("28:").to_owned();
     Some(MessageExtension {
         app_id: text(app, "id")?.to_owned(),
         name: text(app, "name")?.to_owned(),
         icon: https(text(app, "largeImageUrl").or_else(|| text(app, "smallImageUrl"))),
-        bot_id: text(me, "botId")?.trim_start_matches("28:").to_owned(),
+        sso_resource: app
+            .get("webApplicationInfo")
+            .and_then(|w| text(w, "resource"))
+            .filter(|r| names_bot(r, &bot_id))
+            .map(str::to_owned),
+        bot_id,
         commands,
     })
+}
+/// The web client's `^((https|api):/(/.+)?/botid-{botId})`: only such a resource is asked for the bot.
+fn names_bot(resource: &str, bot_id: &str) -> bool {
+    let rest = resource
+        .strip_prefix("https:/")
+        .or_else(|| resource.strip_prefix("api:/"));
+    rest.is_some_and(|r| r.starts_with('/') && r.contains(&format!("/botid-{bot_id}")))
+}
+/// `composeExtension` of type `silentAuth`: the bot waits for an SSO token.
+fn asks_silent_auth(v: &Value) -> bool {
+    [Some(v), v.get("body"), v.get("value")]
+        .into_iter()
+        .flatten()
+        .find_map(|root| root.get("composeExtension"))
+        .and_then(|ce| text(ce, "type"))
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("silentAuth"))
 }
 /// A command without `context` is offered in the compose box and the command box, as Teams does.
 fn compose_context(context: Option<&Value>) -> bool {
@@ -337,6 +361,7 @@ pub struct ExtensionTarget {
     /// The conversation, `;messageid=` and the post when answering in a channel thread.
     pub thread_id: String,
     pub display_name: String,
+    pub sso_resource: Option<String>,
 }
 
 /// App ids of an entitlements answer: a bare array, or under `value`/`appEntitlements`.
@@ -493,8 +518,26 @@ impl<A: Authenticator> ChatClient<A> {
         &self,
         target: &ExtensionTarget,
         name: &str,
-        value: Value,
+        mut value: Value,
     ) -> Result<ExtensionAnswer, Error> {
+        let v = self.invoke_extension(target, name, &value).await?;
+        // `silentAuth`: the same search again with a token of the app's resource; the sign-in link otherwise.
+        if let Some(resource) = &target.sso_resource
+            && name == "composeExtension/query"
+            && asks_silent_auth(&v)
+            && let Ok(token) = self.auth.sso_token(resource).await
+        {
+            value["authentication"] = json!({"token": token});
+            return Ok(answer(&self.invoke_extension(target, name, &value).await?));
+        }
+        Ok(answer(&v))
+    }
+    async fn invoke_extension(
+        &self,
+        target: &ExtensionTarget,
+        name: &str,
+        value: &Value,
+    ) -> Result<Value, Error> {
         let body = json!({
             "name": name,
             "appId": target.app_id,
@@ -504,8 +547,7 @@ impl<A: Authenticator> ChatClient<A> {
             "conversation": {"id": target.thread_id},
         });
         let bot = format!("28:{}", target.bot_id);
-        let v = self.invoke_bot(&bot, &body).await?;
-        Ok(answer(&v))
+        self.invoke_bot(&bot, &body).await
     }
 }
 /// `composeExtension/query`: the first parameter holds the search, or `initialRun` when there is none.
@@ -542,6 +584,7 @@ mod tests {
         assert_eq!(found.len(), 1);
         let me = &found[0];
         assert_eq!(me.bot_id, "BOT");
+        assert_eq!(me.sso_resource, None);
         assert_eq!(
             me.commands
                 .iter()
@@ -629,5 +672,15 @@ mod tests {
             ),
             ExtensionAnswer::Message("Envoyé".into())
         );
+    }
+    #[test]
+    fn only_a_resource_naming_the_bot_signs_in_silently() {
+        assert!(names_bot("api://app.test/botid-BOT", "BOT"));
+        assert!(names_bot("api://botid-BOT", "BOT"));
+        assert!(names_bot("https://app.test/sub/botid-BOT", "BOT"));
+        assert!(!names_bot("api://app.test/botid-OTHER", "BOT"));
+        assert!(!names_bot("api://app.test", "BOT"));
+        assert!(asks_silent_auth(&json!({"composeExtension": {"type": "silentAuth"}})));
+        assert!(!asks_silent_auth(&json!({"composeExtension": {"type": "auth"}})));
     }
 }

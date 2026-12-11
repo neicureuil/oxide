@@ -656,6 +656,7 @@ async fn shapes(auth: Arc<TeamsAuthenticator>) -> Result<(), String> {
             Err(e) => println!("{name} : échec {e}"),
         }
     }
+    sso_tokens(&chat, &auth).await;
     match teams_calling::trap::TrapClient::new(auth).credentials().await {
         Ok(c) => println!("trap : expires={} realm={:?}", c.expires, c.realm),
         Err(e) => println!("trap : échec {e}"),
@@ -719,8 +720,36 @@ fn telling(name: &str, value: &Value) -> Vec<String> {
                 .flatten()
                 .filter(|a| a.get("webApplicationInfo").is_some_and(|w| !w.is_null()))
                 .count();
-            vec![format!("apps avec webApplicationInfo : {sso}")]
+            let mut lines = vec![format!("apps avec webApplicationInfo : {sso}")];
+            if let Some(first) = apps.into_iter().flatten().find_map(|a| a.get("webApplicationInfo")) {
+                lines.push(format!("webApplicationInfo : {}", outline(first, 1)));
+            }
+            lines
         }
         _ => vec![],
+    }
+}
+
+/// Whether our session gets a token for the `botid-` resource of a few message extensions, as the web client's SSO.
+async fn sso_tokens(chat: &ChatClient<TeamsAuthenticator>, auth: &TeamsAuthenticator) {
+    let Ok(answer) = chat.inspect(Service::MiddleTier, Method::GET, "beta/users/apps/definitionsv2", None).await else {
+        return;
+    };
+    let apps = answer["value"]["appDefinitions"].as_array().cloned().unwrap_or_default();
+    let resources: Vec<String> = apps
+        .iter()
+        .filter(|a| a.get("inputExtensions").and_then(Value::as_array).is_some_and(|e| !e.is_empty()))
+        .filter_map(|a| a.pointer("/webApplicationInfo/resource")?.as_str())
+        .filter(|r| r.contains("/botid-"))
+        .take(5)
+        .map(str::to_owned)
+        .collect();
+    println!("extensions avec ressource botid : {}", resources.len());
+    for resource in resources {
+        let result = match auth.sso_token(&resource).await {
+            Ok(_) => "jeton obtenu".to_owned(),
+            Err(e) => e.to_string().chars().take(160).collect(),
+        };
+        println!("  sso {} : {result}", resource.split_once("://").map_or("?", |(scheme, _)| scheme));
     }
 }

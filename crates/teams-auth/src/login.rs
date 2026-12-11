@@ -927,6 +927,9 @@ impl Authenticator for TeamsAuthenticator {
         let aad = self.access_token(&audience, false).await?;
         insert_bearer(headers, &aad)
     }
+    async fn sso_token(&self, resource: &str) -> Result<String, AuthError> {
+        self.access_token(resource, false).await
+    }
     async fn on_resource_unauthorized(&self, resource: &Url) -> bool {
         let Ok(audience) = resource_audience(resource) else {
             return false;

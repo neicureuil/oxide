@@ -481,6 +481,7 @@ impl App {
             app_id: app.app_id.clone(),
             thread_id,
             display_name: self.display_name.to_string(),
+            sso_resource: app.sso_resource.clone(),
         })
     }
     fn extension_invoke(&mut self, name: &'static str, value: Value, step: Step) -> Task<Msg> {

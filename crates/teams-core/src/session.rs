@@ -37,6 +37,13 @@ impl Authenticator for AppAuthenticator {
             Self::Demo(a) => a.authorize_resource(resource, headers).await,
         }
     }
+    async fn sso_token(&self, resource: &str) -> Result<String, AuthError> {
+        match self {
+            Self::Microsoft(a) => a.sso_token(resource).await,
+            #[cfg(feature = "demo")]
+            Self::Demo(a) => a.sso_token(resource).await,
+        }
+    }
     async fn on_resource_unauthorized(&self, resource: &Url) -> bool {
         match self {
             Self::Microsoft(a) => a.on_resource_unauthorized(resource).await,
