@@ -234,10 +234,7 @@ impl App {
         let Some(line) = self.conv.find_message(&id).map(|m| self.quote_line(m)) else {
             return;
         };
-        let plain = ComposerFormat {
-            alignment: "left".into(),
-            ..Default::default()
-        };
+        let plain = ComposerFormat::plain();
         let quote = ComposerFormat {
             block: ComposerBlock::Quote,
             ..plain.clone()

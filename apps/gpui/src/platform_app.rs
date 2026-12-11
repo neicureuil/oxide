@@ -1,5 +1,4 @@
-//! The `AppDelegate` parts GPUI leaves out (`App.swift`): hanging up before quitting, re-reading the
-//! notification permission on activation, VoiceOver announcements, and what `IdleTracker.swift` watches.
+//! What GPUI's `AppDelegate` leaves out (`App.swift`): hang up before quitting, permission refresh, announcements, idle watch.
 use crate::platform::{Event, post};
 use block2::RcBlock;
 use objc2::MainThreadMarker;
@@ -101,7 +100,7 @@ pub(crate) fn observe(
 
 /// The session locking, the screens or the Mac sleeping and the window's occlusion, each checked at once.
 pub(crate) fn watch_activity() {
-    let flag = |flag: &'static AtomicBool, value: bool| {
+    let set_and_check = |flag: &'static AtomicBool, value: bool| {
         move || {
             flag.store(value, Ordering::Relaxed);
             post(Event::Activity);
@@ -110,8 +109,8 @@ pub(crate) fn watch_activity() {
     let distributed = NSDistributedNotificationCenter::defaultCenter();
     let locked = NSString::from_str("com.apple.screenIsLocked");
     let unlocked = NSString::from_str("com.apple.screenIsUnlocked");
-    observe(&distributed, &locked, flag(&LOCKED, true));
-    observe(&distributed, &unlocked, flag(&LOCKED, false));
+    observe(&distributed, &locked, set_and_check(&LOCKED, true));
+    observe(&distributed, &unlocked, set_and_check(&LOCKED, false));
     let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
     let sleep = unsafe {
         [
@@ -122,7 +121,7 @@ pub(crate) fn watch_activity() {
         ]
     };
     for (name, asleep) in sleep {
-        observe(&workspace, name, flag(&ASLEEP, asleep));
+        observe(&workspace, name, set_and_check(&ASLEEP, asleep));
     }
     let occlusion = unsafe { NSApplicationDidChangeOcclusionStateNotification };
     observe(&NSNotificationCenter::defaultCenter(), occlusion, || {

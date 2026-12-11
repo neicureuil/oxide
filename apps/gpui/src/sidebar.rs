@@ -689,7 +689,7 @@ fn move_selection(this: &mut Oxide, offset: i32) {
     let Some(chat) = usize::try_from(next).ok().and_then(|n| ordered.get(n)) else {
         return;
     };
-    let id = chat.id.clone();
+    let (id, team) = (chat.id.clone(), chat.team.clone());
     if this.shell.as_ref().is_some_and(|s| s.nav != Nav::Chat) {
         this.send(Action::Navigate { nav: Nav::Chat });
     }
@@ -704,7 +704,7 @@ fn move_selection(this: &mut Oxide, offset: i32) {
         this.ui.sidebar.list.state.scroll_to_reveal_item(ix);
     }
     this.send(Action::Select {
-        target: Target { team: None, id },
+        target: Target { team, id },
     });
 }
 

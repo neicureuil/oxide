@@ -393,7 +393,7 @@ impl App {
                 let changed = me.idle != idle;
                 (me.idle, me.hidden) = (idle, hidden);
                 let read = if !was_reading && self.client_active() {
-                    self.mark_open_read()
+                    self.back_in_sight()
                 } else {
                     Task::none()
                 };

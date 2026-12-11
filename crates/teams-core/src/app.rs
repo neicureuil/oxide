@@ -278,7 +278,7 @@ pub(crate) struct App {
     /// The CSA "Favorites" folder (id, hierarchy version), where pins go when it exists.
     favorites_folder: Option<(String, i64)>,
     /// Favorites in the user's order: the folder's items, or the order they were pinned.
-    pinned_order: Vec<String>,
+    favorite_order: Vec<String>,
     /// The Favorites folder is sorted by its latest messages rather than by the user.
     favorites_by_date: bool,
     /// Chats hidden from this app, with when: they come back with a newer message.
@@ -537,7 +537,7 @@ impl App {
             search_state: Default::default(),
             card_states: Default::default(),
             favorites_folder: None,
-            pinned_order: vec![],
+            favorite_order: vec![],
             favorites_by_date: false,
             hidden_chats: Default::default(),
             kept_unread: HashSet::new(),
@@ -814,7 +814,7 @@ impl App {
             search_state,
             card_states,
             favorites_folder: _,
-            pinned_order: _,
+            favorite_order: _,
             favorites_by_date: _,
             hidden_chats,
             kept_unread: _,
@@ -1157,7 +1157,7 @@ impl App {
         }
     }
     /// Back in sight: the open conversation is read, as `useConsumptionHorizon` once the client is active, and an open feed seen.
-    pub(crate) fn mark_open_read(&mut self) -> Task<Msg> {
+    pub(crate) fn back_in_sight(&mut self) -> Task<Msg> {
         let read = match &*self.selected {
             Some(selection) => self.mark_read(selection.clone()),
             None => Task::none(),
@@ -1619,7 +1619,7 @@ impl App {
                             self.favorites_by_date = workspace.favorites_by_date;
                         }
                         if !workspace.favorite_order.is_empty() {
-                            self.pinned_order = workspace.favorite_order;
+                            self.favorite_order = workspace.favorite_order;
                         }
                         if !delta || workspace.sync_token.is_some() {
                             self.csa_sync_token = workspace.sync_token;
@@ -2872,14 +2872,16 @@ fn workspace(mut startup: Startup) -> Workspace {
     for team in &mut startup.teams {
         normalize_team(team);
     }
-    let folder = startup.conversation_folders.as_ref().and_then(|folders| {
+    let folders = startup.conversation_folders.as_ref();
+    let folder = folders.and_then(|folders| {
         folders
             .conversation_folders
             .iter()
             .find(|f| !f.is_deleted && f.folder_type == "Favorites" && !f.id.is_empty())
     });
-    let favorites_folder = folder.zip(startup.conversation_folders.as_ref())
-        .and_then(|(folder, folders)| Some((folder.id.clone(), folders.folder_hierarchy_version?)));
+    let favorites_folder = folder
+        .zip(folders.and_then(|f| f.folder_hierarchy_version))
+        .map(|(folder, version)| (folder.id.clone(), version));
     let favorites_by_date = folder.is_some_and(|f| f.sort_type == "MostRecent");
     let favorite_order: Vec<String> = folder
         .map(|f| f.conversation_folder_items.iter().map(|i| i.conversation_id.clone()).collect())
@@ -2927,11 +2929,11 @@ fn workspace(mut startup: Startup) -> Workspace {
     }
 }
 /// The chats a load leaves listed: each keeps a newer last message seen since, and a delta or partial load keeps those it omits.
-fn merge_chats(old: &[Conversation], workspace: &mut Workspace) -> Vec<Conversation> {
+fn merge_chats(previous: &[Conversation], workspace: &mut Workspace) -> Vec<Conversation> {
     let mut chats = std::mem::take(&mut workspace.chats);
     // Indexed once: hundreds of chats with many members each on large tenants.
     let known: HashMap<&str, &Conversation> =
-        old.iter().rev().map(|c| (c.id.as_str(), c)).collect();
+        previous.iter().rev().map(|c| (c.id.as_str(), c)).collect();
     for chat in &mut chats {
         if let Some(old) = known.get(chat.id.as_str())
             && let Some(message) = &old.last_message
@@ -2950,7 +2952,7 @@ fn merge_chats(old: &[Conversation], workspace: &mut Workspace) -> Vec<Conversat
     }
     if workspace.more_chats || workspace.delta {
         let fresh: HashSet<&str> = chats.iter().map(|c| c.id.as_str()).collect();
-        let older: Vec<Conversation> = old
+        let older: Vec<Conversation> = previous
             .iter()
             .filter(|old| !fresh.contains(old.id.as_str()) && !workspace.removed.contains(&old.id))
             .cloned()
@@ -2961,7 +2963,7 @@ fn merge_chats(old: &[Conversation], workspace: &mut Workspace) -> Vec<Conversat
 }
 /// The teams a load leaves listed; channels are only ever added to a known team, as CSA can omit a private one.
 fn merge_teams(
-    old: &[Team],
+    previous: &[Team],
     channels_loaded: &HashSet<String>,
     workspace: &mut Workspace,
 ) -> Vec<Team> {
@@ -2969,7 +2971,7 @@ fn merge_teams(
     let mut teams = std::mem::take(&mut workspace.teams);
     let removed = &workspace.removed;
     if !workspace.teams_complete {
-        for old in old {
+        for old in previous {
             if !teams.iter().any(|t| t.id == old.id) && !removed.contains(&old.id) {
                 teams.push(old.clone());
             }
@@ -2977,7 +2979,7 @@ fn merge_teams(
     }
     for team in &mut teams {
         if (delta || channels_loaded.contains(&team.id))
-            && let Some(old) = old.iter().find(|t| t.id == team.id)
+            && let Some(old) = previous.iter().find(|t| t.id == team.id)
         {
             for channel in &old.channels {
                 if !team.channels.iter().any(|c| c.id == channel.id)

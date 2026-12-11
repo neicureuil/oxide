@@ -168,7 +168,7 @@ final class Store {
     }
 
     /// Answers a chat message: the core opens the draft with a quote of it, then the composer takes the focus.
-    func quote(_ message: MessageView) {
+    func reply(_ message: MessageView) {
         send(.reply(id: message.id))
         focusComposer()
     }
@@ -196,7 +196,7 @@ final class Store {
         }
         guard ordered.indices.contains(next) else { return }
         if shell?.nav != .chat { send(.navigate(nav: .chat)) }
-        send(.select(target: Target(team: nil, id: ordered[next].id)))
+        send(.select(target: Target(team: ordered[next].team, id: ordered[next].id)))
     }
 
     /// My latest message that can still be edited in the visible feed, for ↑ in an empty composer.

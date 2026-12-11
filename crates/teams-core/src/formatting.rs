@@ -34,6 +34,15 @@ pub struct ComposerFormat {
     /// A pasted image, by its draft attachment id: the format covers the one U+FFFC character standing for it.
     pub image: Option<String>,
 }
+impl ComposerFormat {
+    /// Plain text: no style, aligned left (`ComposerText.empty`).
+    pub fn plain() -> Self {
+        Self {
+            alignment: "left".into(),
+            ..Default::default()
+        }
+    }
+}
 /// The character a pasted image takes in the draft, as in AppKit text.
 pub(crate) const IMAGE_PLACEHOLDER: char = '\u{FFFC}';
 fn is_hex_color(value: &str) -> bool {

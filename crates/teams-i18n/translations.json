@@ -1916,6 +1916,10 @@
     "fr": "Vous : ",
     "en": "You: "
   },
+  "core.view.quote_line": {
+    "fr": "{author} : {excerpt}",
+    "en": "{author}: {excerpt}"
+  },
   "core.view.you_2": {
     "fr": "Vous",
     "en": "You"
@@ -5843,14 +5847,6 @@
   "ui.store.scroll_for_earlier_posts": {
     "fr": "Faites défiler vers le haut pour charger les publications précédentes",
     "en": "Scroll up to load earlier posts"
-  },
-  "ui.store.text": {
-    "fr": "{author} : {excerpt}",
-    "en": "{author}: {excerpt}"
-  },
-  "ui.store.you": {
-    "fr": "Vous",
-    "en": "You"
   },
   "ui.teams_admin.add_channel": {
     "fr": "Ajouter un canal",

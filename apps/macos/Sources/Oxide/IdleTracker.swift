@@ -44,6 +44,6 @@ final class IdleTracker {
         // Reading the time since the last input needs no accessibility permission.
         let quiet = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
         let hidden = !NSApp.occlusionState.contains(.visible)
-        onCheck?(UInt64(quiet), locked || asleep, hidden)
+        onCheck?(UInt64(quiet.isFinite ? max(0, quiet) : 0), locked || asleep, hidden)
     }
 }

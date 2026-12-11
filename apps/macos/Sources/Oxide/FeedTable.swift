@@ -809,11 +809,11 @@ struct FeedItemView: View {
             .accessibilityElement(children: .combine)
         case .message(let message, let bubble, _):
             if bubble {
-                MessageRow(message: message, bubble: true) { store.quote(message) }
+                MessageRow(message: message, bubble: true) { store.reply(message) }
             } else {
                 // Thread replies: a rule under each one marks where the next speaker starts.
                 VStack(alignment: .leading, spacing: 12) {
-                    MessageRow(message: message, bubble: false) { store.quote(message) }
+                    MessageRow(message: message, bubble: false) { store.reply(message) }
                     Rectangle().fill(Theme.border).frame(height: 1).padding(.leading, 42)
                 }
                 .padding(.top, 4)

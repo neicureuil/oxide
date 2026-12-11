@@ -839,8 +839,6 @@ pub(crate) fn app_metadata_name(m: &Message) -> Option<String> {
     super::bot_apps::metadata(m, "name")
 }
 /// When a message was written, else when it reached the server (RFC 3339).
-/// Where a row of the chat list goes: favorites, their order, then the newest.
-type ListPlace = (Reverse<bool>, usize, Reverse<Option<i64>>);
 fn sent_at(m: &Message) -> Option<&str> {
     m.composetime
         .as_deref()
@@ -1041,6 +1039,8 @@ fn message_text(runs: &[html::Run]) -> String {
     runs.iter().map(|r| r.text.as_str()).collect()
 }
 
+/// Where a row of the chat list goes: favorites, their order, then the newest.
+type ListPlace = (Reverse<bool>, usize, Reverse<Option<i64>>);
 impl App {
     fn shell(&self) -> Shell {
         Shell {
@@ -1167,7 +1167,7 @@ impl App {
     /// Favorites first, in the order the user gave them unless their folder sorts by date, then the latest.
     fn list_place(&self, id: &str, favorite: bool, time: Option<i64>) -> ListPlace {
         let place = (favorite && !self.favorites_by_date)
-            .then(|| self.pinned_order.iter().position(|p| p == id))
+            .then(|| self.favorite_order.iter().position(|p| p == id))
             .flatten()
             .unwrap_or(usize::MAX);
         (Reverse(favorite), place, Reverse(time))
@@ -1181,22 +1181,25 @@ impl App {
             .iter()
             .flat_map(|team| team.channels.iter().map(move |channel| (team, channel)))
             .filter(|(_, channel)| favorites.contains(&channel.id) && !channel.is_deleted)
-            .map(|(team, channel)| (team, channel, channel.last_message()))
-            .filter(|(_, channel, _)| match *self.filter {
-                Filter::Unread => channel.is_unread(&self.me),
-                Filter::Meetings => false,
-                Filter::All => true,
-            })
-            .filter(|(_, channel, _)| matches_search(&channel.display_name, &self.search))
-            .map(|(team, channel, last)| {
-                let time = last.as_ref().and_then(conversations::message_time);
+            .filter(|(_, channel)| matches_search(&channel.display_name, &self.search))
+            .filter_map(|(team, channel)| {
+                let unread = channel.is_unread(&self.me);
+                let shown = match *self.filter {
+                    Filter::Unread => unread,
+                    Filter::Meetings => false,
+                    Filter::All => true,
+                };
+                if !shown {
+                    return None;
+                }
+                let last = channel.last_message();
                 let row = ChatRow {
                     id: channel.id.clone(),
                     team: Some(team.id.clone()),
                     title: channel.display_name.clone(),
                     preview: team.display_name.clone(),
                     time: last.as_ref().and_then(sent_at).map(short_time).unwrap_or_default(),
-                    unread: channel.is_unread(&self.me),
+                    unread,
                     pinned: true,
                     hidden: false,
                     can_leave: false,
@@ -1205,7 +1208,8 @@ impl App {
                     muted: self.channel_muted(&channel.id),
                     presence: None,
                 };
-                (self.list_place(&channel.id, true, time), row)
+                let time = last.as_ref().and_then(conversations::message_time);
+                Some((self.list_place(&channel.id, true, time), row))
             })
             .collect()
     }
@@ -1377,11 +1381,11 @@ impl App {
             .collect::<Vec<_>>()
             .join(" ");
         let author = if m.sender_mri() == *self.me {
-            t("ui.store.you").to_owned()
+            t("core.view.you_2").to_owned()
         } else {
             self.sender_name(m)
         };
-        tf!("ui.store.text", author = author, excerpt = truncate(&words, 160))
+        tf!("core.view.quote_line", author = author, excerpt = truncate(&words, 160))
     }
     pub(crate) fn message_view(&self, m: &Message) -> MessageView {
         let mine = m.sender_mri() == *self.me;

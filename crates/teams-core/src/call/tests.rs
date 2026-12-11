@@ -1054,7 +1054,7 @@ fn relays_are_fetched_ahead_renewed_when_old_and_reused_by_calls() {
     let credentials = TrapCredentials::parse(&json!({"expires": 28800,
         "tokens": [{"username": "u", "password": "p"}]}))
     .unwrap();
-    let _ = app.update_call(CallMsg::TrapReceived(app.generation, Some(credentials.clone())));
+    let _ = app.update_call(CallMsg::TrapReceived(app.generation, Some(credentials.clone()), None));
     assert_eq!(fetches(&app.renew_relays()), 0, "still fresh");
     let client = app.client.clone().unwrap();
     let task = app.fetch_relays(client, "call".into());
@@ -1066,4 +1066,14 @@ fn relays_are_fetched_ahead_renewed_when_old_and_reused_by_calls() {
     let old = Instant::now() - credentials.refresh_after();
     app.call.relays = Some((credentials, old));
     assert_eq!(fetches(&app.renew_relays()), 1, "renewed before they expire");
+
+    // Failures are asked again less and less often; a call keeps what it fetched.
+    let _ = app.update_call(CallMsg::TrapReceived(app.generation, None, None));
+    let _ = app.update_call(CallMsg::TrapReceived(app.generation, None, None));
+    assert_eq!(app.call.relays_retry, Duration::from_secs(120));
+    app.call.relays = None;
+    let fresh = TrapCredentials::parse(&json!({"expires": 60, "username": "v", "password": "q"})).unwrap();
+    let task = app.update_call(CallMsg::TrapReceived(app.generation, Some(fresh), Some("call".into())));
+    assert!(matches!(&task.0[..], [Job::Done(Msg::Call(CallMsg::Relays(..)))]));
+    assert!(app.call.relays.is_some() && app.call.relays_retry.is_zero());
 }

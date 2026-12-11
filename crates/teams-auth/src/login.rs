@@ -535,6 +535,18 @@ impl TeamsAuthenticator {
         resource: &str,
         challenge: Option<&str>,
     ) -> Result<String, AuthError> {
+        self.request_token_locked(resource, challenge).await.inspect_err(|e| {
+            if matches!(e, AuthError::SessionExpired) {
+                self.refused.store(true, Ordering::SeqCst);
+            }
+        })
+    }
+    /// Like [`Self::renew_token_locked`], without taking a refusal as the end of the session.
+    async fn request_token_locked(
+        &self,
+        resource: &str,
+        challenge: Option<&str>,
+    ) -> Result<String, AuthError> {
         let refresh = self
             .session
             .read()
@@ -554,12 +566,7 @@ impl TeamsAuthenticator {
             ],
             token_claims(resource, challenge).as_deref(),
         )
-        .await
-        .inspect_err(|e| {
-            if matches!(e, AuthError::SessionExpired) {
-                self.refused.store(true, Ordering::SeqCst);
-            }
-        })?;
+        .await?;
         let access = AccessToken::from_response(&token)?;
         let value = access.value.clone();
         let mut session = self.session.write().unwrap();
@@ -928,7 +935,12 @@ impl Authenticator for TeamsAuthenticator {
         insert_bearer(headers, &aad)
     }
     async fn sso_token(&self, resource: &str) -> Result<String, AuthError> {
-        self.access_token(resource, false).await
+        if let Some(token) = self.cached_token(resource) {
+            return Ok(token);
+        }
+        let _refresh = self.refresh.lock().await;
+        // An app's consent or MFA is refused like a revoked session: it must not sign the app out.
+        self.request_token_locked(resource, None).await
     }
     async fn on_resource_unauthorized(&self, resource: &Url) -> bool {
         let Ok(audience) = resource_audience(resource) else {
@@ -1741,6 +1753,9 @@ mod tests {
             .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error":"invalid_grant"})))
             .mount(&server)
             .await;
+        // An app's single sign-on refused (consent, MFA) leaves the session alone.
+        assert!(auth.sso_token("api://app.test/botid-BOT").await.is_err());
+        assert!(!auth.needs_renewal(Duration::ZERO));
         assert!(matches!(
             auth.access_token(SPACES, false).await,
             Err(AuthError::SessionExpired)

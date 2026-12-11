@@ -252,7 +252,8 @@ pub enum CallAction {
 pub(crate) enum CallMsg {
     Action(CallAction),
     Relays(u64, String, Vec<IceServerView>),
-    TrapReceived(u64, Option<TrapCredentials>),
+    /// Credentials fetched ahead, or for the call whose id it carries.
+    TrapReceived(u64, Option<TrapCredentials>, Option<String>),
     EchoChat(u64, String, Result<String, String>),
     Http(u64, String, Op, Result<Value, u16>),
     Timer(u64, String, Timer),
@@ -376,6 +377,8 @@ pub(crate) struct CallState {
     /// TURN credentials and when they came, fetched ahead of calls and renewed like the web client's.
     relays: Option<(TrapCredentials, Instant)>,
     pub(crate) relays_asked: Option<Instant>,
+    /// How long after a failed request TRAP is asked again, doubled up to an hour.
+    relays_retry: Duration,
     /// Built once per session, like the calendar client.
     client: std::sync::OnceLock<ConversationClient<AppAuthenticator>>,
 }
@@ -386,6 +389,9 @@ struct Prejoin {
     title: String,
     watch: Option<CallSession>,
 }
+
+/// The first and the longest wait before asking TRAP again after it failed.
+const RELAYS_RETRY: (Duration, Duration) = (Duration::from_secs(60), Duration::from_secs(3600));
 
 /// TURN credentials, `None` when TRAP fails.
 async fn trap_credentials(client: Client) -> Option<TrapCredentials> {
@@ -791,10 +797,9 @@ impl App {
             let servers = relay_views(Some(credentials));
             return Task::done(Msg::Call(CallMsg::Relays(g, id, servers)));
         }
-        Task::perform(
-            async move { relay_views(trap_credentials(client).await.as_ref()) },
-            move |servers| Msg::Call(CallMsg::Relays(g, id, servers)),
-        )
+        Task::perform(trap_credentials(client), move |credentials| {
+            Msg::Call(CallMsg::TrapReceived(g, credentials, Some(id)))
+        })
     }
 
     /// `refreshRelaysFromConfig`: credentials fetched once signed in, then again before they get old.
@@ -803,15 +808,17 @@ impl App {
             return Task::none();
         };
         let due = self.call.relays.as_ref().is_none_or(|(c, at)| at.elapsed() >= c.refresh_after());
-        // A failed request is tried again a minute later rather than on every tick.
-        let asked = self.call.relays_asked.is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+        let asked = self
+            .call
+            .relays_asked
+            .is_some_and(|at| at.elapsed() < self.call.relays_retry.max(RELAYS_RETRY.0));
         if !due || asked {
             return Task::none();
         }
         self.call.relays_asked = Some(Instant::now());
         let g = self.generation;
         Task::perform(trap_credentials(client), move |credentials| {
-            Msg::Call(CallMsg::TrapReceived(g, credentials))
+            Msg::Call(CallMsg::TrapReceived(g, credentials, None))
         })
     }
 
@@ -1131,14 +1138,27 @@ impl App {
                     }
                 }
             }
-            CallMsg::TrapReceived(g, credentials) => {
-                if g == self.generation
-                    && let Some(credentials) = credentials
-                {
-                    self.call.relays = Some((credentials, Instant::now()));
-                    self.call.relays_asked = None;
+            CallMsg::TrapReceived(g, credentials, call) => {
+                if g != self.generation {
+                    return Task::none();
                 }
-                Task::none()
+                let servers = relay_views(credentials.as_ref());
+                match credentials {
+                    Some(credentials) => {
+                        self.call.relays = Some((credentials, Instant::now()));
+                        self.call.relays_asked = None;
+                        self.call.relays_retry = Duration::ZERO;
+                    }
+                    // A tenant without relays is not asked every minute for ever.
+                    None => {
+                        self.call.relays_asked = Some(Instant::now());
+                        self.call.relays_retry = (self.call.relays_retry * 2).clamp(RELAYS_RETRY.0, RELAYS_RETRY.1);
+                    }
+                }
+                match call {
+                    Some(id) => Task::done(Msg::Call(CallMsg::Relays(g, id, servers))),
+                    None => Task::none(),
+                }
             }
             CallMsg::Relays(g, id, servers) => {
                 if !self.is_active(g, &id) {

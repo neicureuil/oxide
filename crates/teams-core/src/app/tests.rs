@@ -1949,7 +1949,7 @@ fn a_quoted_answer_goes_out_as_the_web_clients_reply_quote() {
     }))
     .unwrap()];
     let _ = app.update(Msg::Reply("42".into()));
-    let line = tf!("ui.store.text", author = "Alice <A>", excerpt = "Le build passe ?");
+    let line = tf!("core.view.quote_line", author = "Alice <A>", excerpt = "Le build passe ?");
     assert_eq!(app.conv.draft(), format!("{line}\n"));
     assert_eq!(app.conv.cursor(), line.encode_utf16().count() as u32 + 1);
     let mut html = "<blockquote>Alice : Le build passe ?</blockquote><p>Oui</p>".to_owned();
@@ -1971,7 +1971,7 @@ fn a_quote_line_joins_the_message_lines_and_cuts_it_long() {
     let message = |content: String| -> Message {
         serde_json::from_value(serde_json::json!({ "id": "1", "from": "8:orgid:bob", "imdisplayname": "Bob", "content": content })).unwrap()
     };
-    let line = |excerpt: &str| tf!("ui.store.text", author = "Bob", excerpt = excerpt);
+    let line = |excerpt: &str| tf!("core.view.quote_line", author = "Bob", excerpt = excerpt);
     assert_eq!(app.quote_line(&message("<p>one</p><p>two</p>".into())), line("one two"));
     let long = "x".repeat(200);
     assert_eq!(app.quote_line(&message(long.clone())), line(&format!("{}…", &long[..160])));

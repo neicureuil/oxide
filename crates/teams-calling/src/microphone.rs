@@ -22,7 +22,7 @@ pub enum ServerChange {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct Microphone {
     muted: bool,
     /// The service mutes our microphone (`serverMuted` on our audio stream).

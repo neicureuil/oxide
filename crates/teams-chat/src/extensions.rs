@@ -146,9 +146,7 @@ fn names_bot(resource: &str, bot_id: &str) -> bool {
 }
 /// `composeExtension` of type `silentAuth`: the bot waits for an SSO token.
 fn asks_silent_auth(v: &Value) -> bool {
-    [Some(v), v.get("body"), v.get("value")]
-        .into_iter()
-        .flatten()
+    roots(v)
         .find_map(|root| root.get("composeExtension"))
         .and_then(|ce| text(ce, "type"))
         .is_some_and(|kind| kind.eq_ignore_ascii_case("silentAuth"))
@@ -203,11 +201,12 @@ fn parameter(p: &Value) -> Option<ExtensionParameter> {
 }
 
 /// The bot's answer, whether bare (`{composeExtension}`, `{task}`) or wrapped in an InvokeResponse `body`/`value`.
+/// Where an invoke answer may hold its `composeExtension` or `task`.
+fn roots(v: &Value) -> impl Iterator<Item = &Value> {
+    [Some(v), v.get("body"), v.get("value")].into_iter().flatten()
+}
 pub fn answer(v: &Value) -> ExtensionAnswer {
-    for root in [Some(v), v.get("body"), v.get("value")]
-        .into_iter()
-        .flatten()
-    {
+    for root in roots(v) {
         if let Some(ce) = root.get("composeExtension") {
             return compose_extension(ce);
         }

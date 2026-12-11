@@ -16,7 +16,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 const USAGE: &str = "Usage : teams-probe <commande>
 
   login       connexion Microsoft (coller l’URL de retour)
-  adopt       reprend la session de l'app Oxide (le retour vers teams.microsoft.com/v2 est désormais redirigé)
+  adopt       reprend la session de l’app Oxide, qui peut devoir se reconnecter (le retour de `login` est désormais redirigé)
   logout      efface la session du probe
   discovery   URL des services d’appel (regionGtms ou repli)
   tokens      obtention des jetons par service (sans les afficher)
@@ -25,7 +25,7 @@ const USAGE: &str = "Usage : teams-probe <commande>
   join <lien> [minutes]
               rejoint une réunion sans média (roster seul), puis la quitte
   incoming    attend un appel entrant et le refuse (vérifie attach + reject)
-  shapes      forme des réponses (nommage d'équipe, étiquettes, dossiers, apps SSO, TRAP), sans contenu
+  shapes      forme des réponses (nommage d’équipe, étiquettes, dossiers, apps SSO, TRAP), sans contenu
   trouter [minutes]
               canal d’appels (Trouter + registrar) ; appelez ce compte pour voir
               arriver la notification (10 min par défaut, Ctrl-C pour arrêter)";
@@ -258,19 +258,6 @@ fn redact(error: &AuthError) -> String {
 
 struct Keychain;
 #[cfg(target_os = "macos")]
-fn adopt() -> Result<(), String> {
-    let token = keyring::Entry::new("oxide.microsoft", "current-account")
-        .and_then(|entry| entry.get_password())
-        .map_err(|_| "Aucune session Oxide : connectez-vous d'abord dans l'app.".to_string())?;
-    Keychain.save(&token).map_err(|e| e.to_string())?;
-    println!("Session de l'app reprise.");
-    Ok(())
-}
-#[cfg(not(target_os = "macos"))]
-fn adopt() -> Result<(), String> {
-    Err("Disponible sur macOS seulement.".into())
-}
-#[cfg(target_os = "macos")]
 impl Keychain {
     fn entry() -> Result<keyring::Entry, AuthError> {
         keyring::Entry::new("oxide.probe", "current-account")
@@ -314,6 +301,19 @@ impl RefreshTokenStore for Keychain {
     fn clear(&self) -> Result<(), AuthError> {
         Ok(())
     }
+}
+#[cfg(target_os = "macos")]
+fn adopt() -> Result<(), String> {
+    let token = keyring::Entry::new("oxide.microsoft", "current-account")
+        .and_then(|entry| entry.get_password())
+        .map_err(|_| "Aucune session Oxide : connectez-vous d’abord dans l’app.".to_string())?;
+    Keychain.save(&token).map_err(|e| e.to_string())?;
+    println!("Session de l’app reprise.");
+    Ok(())
+}
+#[cfg(not(target_os = "macos"))]
+fn adopt() -> Result<(), String> {
+    Err("Disponible sur macOS seulement.".into())
 }
 
 /// Gate G1: connect, register, then print every pushed request without its secrets.
@@ -652,11 +652,13 @@ async fn shapes(auth: Arc<TeamsAuthenticator>) -> Result<(), String> {
                 for line in telling(name, &value) {
                     println!("  {line}");
                 }
+                if name == "definitionsv2" {
+                    sso_tokens(&auth, &value).await;
+                }
             }
             Err(e) => println!("{name} : échec {e}"),
         }
     }
-    sso_tokens(&chat, &auth).await;
     match teams_calling::trap::TrapClient::new(auth).credentials().await {
         Ok(c) => println!("trap : expires={} realm={:?}", c.expires, c.realm),
         Err(e) => println!("trap : échec {e}"),
@@ -721,7 +723,7 @@ fn telling(name: &str, value: &Value) -> Vec<String> {
                 .filter(|a| a.get("webApplicationInfo").is_some_and(|w| !w.is_null()))
                 .count();
             let mut lines = vec![format!("apps avec webApplicationInfo : {sso}")];
-            if let Some(first) = apps.into_iter().flatten().find_map(|a| a.get("webApplicationInfo")) {
+            if let Some(first) = apps.into_iter().flatten().find_map(|a| a.get("webApplicationInfo").filter(|w| !w.is_null())) {
                 lines.push(format!("webApplicationInfo : {}", outline(first, 1)));
             }
             lines
@@ -730,19 +732,12 @@ fn telling(name: &str, value: &Value) -> Vec<String> {
     }
 }
 
-/// Whether our session gets a token for the `botid-` resource of a few message extensions, as the web client's SSO.
-async fn sso_tokens(chat: &ChatClient<TeamsAuthenticator>, auth: &TeamsAuthenticator) {
-    let Ok(answer) = chat.inspect(Service::MiddleTier, Method::GET, "beta/users/apps/definitionsv2", None).await else {
-        return;
-    };
-    let apps = answer["value"]["appDefinitions"].as_array().cloned().unwrap_or_default();
-    let resources: Vec<String> = apps
-        .iter()
-        .filter(|a| a.get("inputExtensions").and_then(Value::as_array).is_some_and(|e| !e.is_empty()))
-        .filter_map(|a| a.pointer("/webApplicationInfo/resource")?.as_str())
-        .filter(|r| r.contains("/botid-"))
+/// Whether our session gets the SSO token of a few message extensions, as the app asks for it.
+async fn sso_tokens(auth: &TeamsAuthenticator, definitions: &Value) {
+    let resources: Vec<String> = teams_chat::extensions::extensions(definitions)
+        .into_iter()
+        .filter_map(|e| e.sso_resource)
         .take(5)
-        .map(str::to_owned)
         .collect();
     println!("extensions avec ressource botid : {}", resources.len());
     for resource in resources {
