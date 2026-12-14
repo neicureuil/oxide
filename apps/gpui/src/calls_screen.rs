@@ -7,8 +7,8 @@ use crate::settings_time::{date_time_of, day_title, duration, parse_iso, time_of
 use crate::theme::Theme;
 use crate::widgets;
 use gpui::{
-    AnyElement, Context, Corner, FontWeight, ListAlignment, ListState, MouseButton, Pixels,
-    Point, SharedString, Window, anchored, deferred, div, list, prelude::*, px,
+    Anchor, AnyElement, Context, FontWeight, ListAlignment, ListState, MouseButton, Pixels, Point,
+    SharedString, Window, anchored, deferred, div, list, prelude::*, px,
 };
 use teams_core::{
     Action, CallAction, CallDirectionView, CallLogView, CallOutcome,
@@ -699,7 +699,7 @@ fn context_menu(this: &mut Oxide, cx: &mut Context<Oxide>) -> Option<AnyElement>
         deferred(
             anchored()
                 .position(position)
-                .anchor(Corner::TopLeft)
+                .anchor(Anchor::TopLeft)
                 .snap_to_window_with_margin(px(8.))
                 .child(
                     div()

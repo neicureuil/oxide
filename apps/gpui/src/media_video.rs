@@ -533,7 +533,12 @@ mod mac {
 
     /// The picture, filling (`fit`: whole, letterboxed) the box.
     pub(super) fn picture(picture: Picture, fit: bool) -> AnyElement {
-        gpui::surface(picture.0)
+        // gpui 0.3 takes objc2's type: the same CoreVideo buffer, retained once more.
+        let pixels = std::ptr::NonNull::new(
+            picture.0.as_concrete_TypeRef() as *mut objc2_core_video::CVPixelBuffer
+        )
+        .expect("retained pixel buffer");
+        gpui::surface(unsafe { objc2_core_foundation::CFRetained::retain(pixels) })
             .object_fit(if fit {
                 gpui::ObjectFit::Contain
             } else {

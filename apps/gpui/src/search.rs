@@ -7,8 +7,8 @@ use crate::oxide::{Oxide, tr, trf};
 use crate::theme::Theme;
 use crate::widgets;
 use gpui::{
-    AnyElement, Context, Corner, Entity, FontWeight, HighlightStyle, SharedString, StyledText,
-    Task, Window, div, list, prelude::*, px,
+    Anchor, AnyElement, Context, Entity, Focusable, FontWeight, HighlightStyle, SharedString,
+    StyledText, Task, Window, div, list, prelude::*, px,
 };
 use std::time::Duration;
 use teams_core::{
@@ -87,7 +87,7 @@ impl Ui {
                     // Escape clears the field, then leaves it.
                     InputEvent::Cancel => {
                         if text.is_empty() {
-                            window.blur();
+                            window.blur(cx);
                         } else {
                             clear(this, cx);
                         }
@@ -221,7 +221,7 @@ pub fn top_field(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>)
                     .tooltip(widgets::tooltip(tr("ui.main_view.clear_search"), theme))
                     .on_click(cx.listener(|this, _, window, cx| {
                         clear(this, cx);
-                        this.ui.search.query.read(cx).focus(window);
+                        window.focus(&this.ui.search.query.focus_handle(cx), cx);
                     })),
             )
         })
@@ -248,7 +248,7 @@ pub fn focus(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) {
         let len = i.text().len();
         i.select(0..len, cx);
     });
-    input.read(cx).focus(window);
+    window.focus(&input.focus_handle(cx), cx);
 }
 
 fn run(this: &mut Oxide, change: impl FnOnce(&mut SearchFiltersView)) {
@@ -413,7 +413,7 @@ fn menu_button(
         )
         .when(open, |d| {
             d.child(widgets::popover(
-                Corner::TopLeft,
+                Anchor::TopLeft,
                 div()
                     .id(SharedString::from(format!("{key}-menu")))
                     .max_h(px(360.))
@@ -863,7 +863,7 @@ pub fn debug_step(
                 .search
                 .query
                 .update(cx, |i, cx| i.set_text(text.clone(), None, cx));
-            this.ui.search.query.read(cx).focus(window);
+            window.focus(&this.ui.search.query.focus_handle(cx), cx);
             send_query(this, text.clone());
             if verb == "run" {
                 let filters = this

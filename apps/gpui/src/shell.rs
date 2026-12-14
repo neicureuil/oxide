@@ -2,6 +2,7 @@
 use crate::icons::{Icon, icon};
 use crate::oxide::{FONT, Oxide, tr};
 use crate::widgets::{self, ButtonKind};
+use crate::input::os_binding;
 use crate::motion;
 use crate::{
     activity, calendar, calls_screen, conversation, files, new_chat, screens, search, settings,
@@ -20,18 +21,18 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         // Text fields bind their own Escape and ⌘C, which win while one has focus.
         KeyBinding::new("escape", DismissModal, None),
-        KeyBinding::new("secondary-c", CopySelection, None),
-        KeyBinding::new("secondary-a", SelectMessage, None),
-        KeyBinding::new("secondary-e", FocusSearch, None),
-        KeyBinding::new("secondary-n", NewChat, None),
-        KeyBinding::new("secondary-r", Refresh, None),
-        KeyBinding::new("secondary-1", GoActivity, None),
-        KeyBinding::new("secondary-2", GoChat, None),
-        KeyBinding::new("secondary-3", GoTeams, None),
-        KeyBinding::new("secondary-4", GoCalendar, None),
-        KeyBinding::new("secondary-5", GoCalls, None),
-        KeyBinding::new("secondary-6", GoFiles, None),
-        KeyBinding::new("secondary-,", GoSettings, None),
+        os_binding("secondary-c", CopySelection, None, cx),
+        os_binding("secondary-a", SelectMessage, None, cx),
+        os_binding("secondary-e", FocusSearch, None, cx),
+        os_binding("secondary-n", NewChat, None, cx),
+        os_binding("secondary-r", Refresh, None, cx),
+        os_binding("secondary-1", GoActivity, None, cx),
+        os_binding("secondary-2", GoChat, None, cx),
+        os_binding("secondary-3", GoTeams, None, cx),
+        os_binding("secondary-4", GoCalendar, None, cx),
+        os_binding("secondary-5", GoCalls, None, cx),
+        os_binding("secondary-6", GoFiles, None, cx),
+        os_binding("secondary-,", GoSettings, None, cx),
     ]);
 }
 

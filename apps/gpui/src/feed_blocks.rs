@@ -6,7 +6,7 @@ use crate::oxide::{FONT, MONO, Oxide, tr};
 use crate::theme::Theme;
 use crate::widgets;
 use gpui::{
-    AnyElement, ClipboardItem, Context, Corner, FontStyle, FontWeight, Hsla, InteractiveText,
+    Anchor, AnyElement, ClipboardItem, Context, FontStyle, FontWeight, Hsla, InteractiveText,
     ObjectFit, SharedString, StrikethroughStyle, StyledText, TextRun, UnderlineStyle, Window, div,
     img, prelude::*, px, rgb,
 };
@@ -1124,13 +1124,9 @@ fn card_items(
                         }
                         CardColumnWidth::Stretch => content.flex_1().min_w_0(),
                         CardColumnWidth::Weight { weight } => content
-                            .flex_grow()
+                            .flex_grow(weight.max(1) as f32)
                             .flex_basis(px(0.))
-                            .min_w_0()
-                            .map(|mut d| {
-                                d.style().flex_grow = Some(weight.max(1) as f32);
-                                d
-                            }),
+                            .min_w_0(),
                     });
                 }
                 row.into_any_element()
@@ -1322,7 +1318,7 @@ fn card_input(
                 )
                 .when(open, |d| {
                     d.child(widgets::popover(
-                        Corner::TopLeft,
+                        Anchor::TopLeft,
                         div().flex().flex_col().children(menu),
                         &theme,
                         move |w, cx| close(&(), w, cx),

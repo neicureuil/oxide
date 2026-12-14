@@ -7,8 +7,8 @@ use crate::input::{InputEvent, TextInput};
 use crate::oxide::{Oxide, tr, trf};
 use crate::widgets;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, ObjectFit, Subscription, Window, div, img, prelude::*,
-    px, uniform_list,
+    AnyElement, Context, Entity, Focusable, FontWeight, ObjectFit, Subscription, Window, div, img,
+    prelude::*, px, uniform_list,
 };
 use std::ops::Range;
 use std::rc::Rc;
@@ -40,7 +40,7 @@ impl Picker {
             |this: &mut Oxide, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Cancel => {
                     this.close_popup(cx);
-                    this.ui.composer.input.read(cx).focus(window);
+                    window.focus(&this.ui.composer.input.focus_handle(cx), cx);
                 }
                 InputEvent::Submit => {
                     if let Some(first) = results(this, cx).first().copied() {
@@ -114,7 +114,7 @@ pub fn search(this: &mut Oxide, query: &str, window: &mut Window, cx: &mut Conte
     let search = this.ui.composer.emoji.search.clone();
     search.update(cx, |s, cx| {
         s.set_text(query, None, cx);
-        s.focus(window);
+        s.focus(window, cx);
     });
 }
 
@@ -154,7 +154,7 @@ fn choose(this: &mut Oxide, at: (usize, usize), window: &mut Window, cx: &mut Co
     save_recent(recent);
     this.close_popup(cx);
     composer::replace(this, &emoji.text, None, None, Some(emoji.id.clone()), cx);
-    this.ui.composer.input.read(cx).focus(window);
+    window.focus(&this.ui.composer.input.focus_handle(cx), cx);
 }
 
 /// Teams artwork for an emoji, by its id.

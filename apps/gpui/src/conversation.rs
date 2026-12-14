@@ -7,7 +7,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::oxide::{Oxide, text, tr, trf};
 use crate::widgets::{self, ButtonKind};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Corner, Entity, FontWeight, SharedString,
+    Anchor, Animation, AnimationExt, AnyElement, Context, Entity, FontWeight, SharedString,
     Subscription, Window, div, list, prelude::*, px,
 };
 use std::collections::HashMap;
@@ -475,7 +475,7 @@ fn popover(items: Vec<AnyElement>, this: &Oxide, cx: &mut Context<Oxide>) -> Any
     let theme = this.theme;
     let close = cx.listener(|this, _: &(), _, cx| this.close_popup(cx));
     widgets::popover(
-        Corner::TopRight,
+        Anchor::TopRight,
         div().flex().flex_col().children(items),
         &theme,
         move |w, cx| close(&(), w, cx),

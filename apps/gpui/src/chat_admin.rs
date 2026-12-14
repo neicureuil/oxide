@@ -5,7 +5,9 @@ use crate::icons::{Icon, icon};
 use crate::input::{InputEvent, TextInput};
 use crate::oxide::{Oxide, tr, trf};
 use crate::widgets::{self, ButtonKind};
-use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Entity, Focusable, FontWeight, SharedString, Window, div, prelude::*, px,
+};
 use teams_core::{Action, AddPeopleView, ChatAdminAction, ShareHistory};
 
 pub struct Ui {
@@ -35,7 +37,7 @@ impl Ui {
                 InputEvent::Submit => this.send(admin(ChatAdminAction::AddSearch)),
                 InputEvent::Cancel => {
                     this.send(admin(ChatAdminAction::CancelAdding));
-                    window.blur();
+                    window.blur(cx);
                 }
                 _ => {}
             },
@@ -78,7 +80,7 @@ pub fn overlay(
         let ui = &mut this.ui.chat_admin;
         ui.query_echo.reset();
         ui.days = adding.days.max(1);
-        ui.query.read(cx).focus(window);
+        window.focus(&ui.query.focus_handle(cx), cx);
     }
     let query = adding.query.clone();
     this.ui

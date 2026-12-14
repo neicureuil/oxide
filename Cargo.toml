@@ -7,7 +7,7 @@ default-members = ["crates/teams-auth", "crates/teams-chat", "crates/teams-calen
 [workspace.package]
 version = "0.15.2"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]

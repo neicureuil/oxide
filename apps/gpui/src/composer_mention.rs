@@ -4,7 +4,8 @@ use crate::composer::{self, Ui2};
 use crate::oxide::{Oxide, tr, trf};
 use crate::widgets;
 use gpui::{
-    AnyElement, Context, Corner, FontWeight, anchored, deferred, div, point, prelude::*, px,
+    Anchor, AnyElement, Context, Focusable, FontWeight, anchored, deferred, div, point, prelude::*,
+    px,
 };
 use std::ops::Range;
 use teams_core::{Action, PersonView};
@@ -257,7 +258,7 @@ pub fn picker(this: &mut Oxide, ui: &Ui2, cx: &mut Context<Oxide>) -> Option<Any
                 ))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     choose(this, &chosen, cx);
-                    this.ui.composer.input.read(cx).focus(window);
+                    window.focus(&this.ui.composer.input.focus_handle(cx), cx);
                 })),
         );
     }
@@ -302,7 +303,7 @@ pub fn picker(this: &mut Oxide, ui: &Ui2, cx: &mut Context<Oxide>) -> Option<Any
         deferred(
             anchored()
                 .position(at)
-                .anchor(Corner::BottomLeft)
+                .anchor(Anchor::BottomLeft)
                 .snap_to_window_with_margin(px(8.))
                 .child(list),
         )

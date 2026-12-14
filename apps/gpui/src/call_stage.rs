@@ -4,7 +4,7 @@ use crate::media_video::{self, VideoFeed};
 use crate::oxide::{Oxide, tr, trf};
 use crate::widgets;
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Corner, FontWeight, MouseButton, Pixels, Point,
+    Anchor, Animation, AnimationExt, AnyElement, Context, FontWeight, MouseButton, Pixels, Point,
     Window, anchored, deferred, div, ease_in_out, prelude::*, px,
 };
 use std::rc::Rc;
@@ -689,7 +689,7 @@ fn tile_menu(this: &mut Oxide, cx: &mut Context<Oxide>) -> Option<AnyElement> {
         deferred(
             anchored()
                 .position(position)
-                .anchor(Corner::TopLeft)
+                .anchor(Anchor::TopLeft)
                 .snap_to_window_with_margin(px(8.))
                 .child(
                     div()

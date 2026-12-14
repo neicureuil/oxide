@@ -311,7 +311,7 @@ pub fn listener(
                     s.press(spot, event.click_count, event.modifiers.shift);
                 });
                 // The selection is the feed's now: ⌘C must not go to the composer.
-                window.blur();
+                window.blur(cx);
                 window.refresh();
             });
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {

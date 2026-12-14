@@ -96,7 +96,7 @@ mod theme;
 mod widgets;
 
 use gpui::{
-    App, AppContext, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
+    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
     WindowOptions, actions, point, px, size,
 };
 use std::borrow::Cow;
@@ -116,7 +116,7 @@ fn main() {
 
     // GPUI reads its device choice from the environment once, when it starts.
     rendering::apply(&prefs::Prefs::load());
-    Application::new().with_assets(icons::Assets).run(move |cx: &mut App| {
+    gpui_platform::application().with_assets(icons::Assets).run(move |cx: &mut App| {
         cx.text_system()
             .add_fonts(vec![
                 Cow::Borrowed(include_bytes!("../../macos/Resources/Fonts/Figtree-Regular.ttf")),
@@ -137,9 +137,10 @@ fn main() {
                 MenuItem::separator(),
                 MenuItem::action(oxide::text("Quitter Oxide", "Quit Oxide"), Quit),
             ],
+            disabled: false,
         }]);
         // The call window closes on its own: quit only once the main window is gone.
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             if cx.windows().iter().all(|w| w.downcast::<oxide::Oxide>().is_none()) {
                 cx.quit();
             }
@@ -147,7 +148,7 @@ fn main() {
         .detach();
 
         let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
-        cx.open_window(
+        let main_window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(960.), px(600.))),
@@ -160,9 +161,9 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| oxide::Oxide::new(demo, window, cx)),
-        )
-        .expect("main window");
+            move |window, cx| cx.new(|cx| oxide::Oxide::new(demo, window, cx)),
+        );
+        cx.spawn(async move |_| main_window.await.expect("main window")).detach();
         cx.activate(true);
     });
 }

@@ -17,7 +17,7 @@ use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
 use futures::StreamExt;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Bounds, Context, Corner, FocusHandle, FontWeight,
+    Anchor, Animation, AnimationExt, AnyElement, App, Bounds, Context, FocusHandle, FontWeight,
     Hsla, KeyDownEvent, Render, SharedString, Task, TitlebarOptions, WeakEntity, Window,
     WindowBounds, WindowHandle, WindowOptions, anchored, deferred, div, prelude::*, px, rgb, size,
 };
@@ -217,7 +217,7 @@ fn open_window(this: &mut Oxide, title: String, cx: &mut Context<Oxide>) {
             bounds.origin.x += px(420.);
         }
         let view = oxide.clone();
-        let handle = cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(560.), px(420.))),
@@ -231,19 +231,23 @@ fn open_window(this: &mut Oxide, title: String, cx: &mut Context<Oxide>) {
             },
             |window, cx| cx.new(|cx| CallView::new(view, window, cx)),
         );
-        let _ = oxide.update(cx, |this, cx| {
-            this.ui.call.opening = false;
-            this.ui.call.window = handle.ok();
-            start_ticker(this, cx);
-            // The call may have ended while the window opened.
-            if !this
-                .call
-                .as_ref()
-                .is_some_and(|p| p.prejoin.is_some() || p.active.is_some())
-            {
-                close_window(this, cx);
-            }
-        });
+        cx.spawn(async move |cx| {
+            let handle = opening.await;
+            let _ = oxide.update(cx, |this, cx| {
+                this.ui.call.opening = false;
+                this.ui.call.window = handle.ok();
+                start_ticker(this, cx);
+                // The call may have ended while the window opened.
+                if !this
+                    .call
+                    .as_ref()
+                    .is_some_and(|p| p.prejoin.is_some() || p.active.is_some())
+                {
+                    close_window(this, cx);
+                }
+            });
+        })
+        .detach();
     });
 }
 
@@ -322,7 +326,7 @@ pub struct CallView {
 impl CallView {
     fn new(oxide: WeakEntity<Oxide>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         let closing = oxide.clone();
         window.on_window_should_close(cx, move |_, cx| {
             let _ = closing.update(cx, |this, _| window_closing(this));
@@ -360,7 +364,7 @@ fn key_down(this: &mut Oxide, event: &KeyDownEvent, _window: &mut Window, cx: &m
     let m = &keystroke.modifiers;
     let key = keystroke.key.as_str();
     // ⌘⇧ on macOS, Ctrl+Shift elsewhere, as Teams does.
-    let command_shift = m.secondary() && m.shift && !m.alt && !(m.platform && m.control);
+    let command_shift = m.secondary(cx) && m.shift && !m.alt && !(m.platform && m.control);
     if let Some(prejoin) = &part.prejoin {
         match key {
             "escape" => send(this, CallAction::CancelJoin),
@@ -1407,7 +1411,7 @@ fn menu_up(
 ) -> AnyElement {
     deferred(
         anchored()
-            .anchor(Corner::BottomLeft)
+            .anchor(Anchor::BottomLeft)
             .snap_to_window_with_margin(px(8.))
             .child(
                 div()

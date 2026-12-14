@@ -3,7 +3,7 @@
 use crate::oxide::{Oxide, tr, trf};
 use crate::widgets;
 use gpui::{
-    AnyElement, Context, Corner, FontWeight, SharedString, Window, div, prelude::*, px,
+    Anchor, AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px,
     uniform_list,
 };
 use teams_core::{Action, ComposerEmoji, MessageView};
@@ -210,7 +210,7 @@ pub fn popover(
         .child(tabs)
         .child(body);
     let close = cx.listener(|this, _: &(), _, cx| this.close_popup(cx));
-    widgets::popover(Corner::TopLeft, content, &theme, move |w, cx| {
+    widgets::popover(Anchor::TopLeft, content, &theme, move |w, cx| {
         close(&(), w, cx)
     })
 }

@@ -9,7 +9,7 @@ use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
 use crate::{composer_emoji, composer_extensions, composer_fun, composer_thumbs, composer_toolbar};
 use gpui::{
-    AnyElement, Context, Corner, Entity, ExternalPaths, FontWeight, MouseDownEvent,
+    Anchor, AnyElement, Context, Entity, ExternalPaths, Focusable, FontWeight, MouseDownEvent,
     PathPromptOptions, ScrollHandle, Subscription, Window, anchored, deferred, div, img,
     prelude::*, px,
 };
@@ -512,7 +512,7 @@ pub fn float(
 ) -> AnyElement {
     deferred(
         anchored()
-            .anchor(Corner::BottomLeft)
+            .anchor(Anchor::BottomLeft)
             .snap_to_window_with_margin(px(8.))
             .child(
                 div()
@@ -748,7 +748,7 @@ fn prepare(this: &mut Oxide, placeholder: String, window: &mut Window, cx: &mut 
     if focus || refocus {
         let input = ui.input.clone();
         input.update(cx, |input, cx| {
-            input.focus(window);
+            input.focus(window, cx);
             if focus {
                 let end = input.text().len();
                 input.select(end..end, cx);
@@ -920,7 +920,7 @@ pub fn format_toggle(formatting: bool, theme: &Theme, cx: &mut Context<Oxide>) -
         ))
         .on_click(cx.listener(|this, _, window, cx| {
             this.ui.composer.formatting = !this.ui.composer.formatting;
-            this.ui.composer.input.read(cx).focus(window);
+            window.focus(&this.ui.composer.input.focus_handle(cx), cx);
             cx.notify();
         }))
         .into_any_element()
@@ -956,7 +956,7 @@ pub fn mention_button(theme: &Theme, cx: &mut Context<Oxide>) -> AnyElement {
         ))
         .on_click(cx.listener(|this, _, window, cx| {
             start_mention(this, cx);
-            this.ui.composer.input.read(cx).focus(window);
+            window.focus(&this.ui.composer.input.focus_handle(cx), cx);
         }))
         .into_any_element()
 }
@@ -1061,7 +1061,7 @@ fn delivery_options(
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.send(Action::SetImportance { importance: value });
                         this.close_popup(cx);
-                        this.ui.composer.input.read(cx).focus(window);
+                        window.focus(&this.ui.composer.input.focus_handle(cx), cx);
                     })),
                 );
             }
@@ -1389,7 +1389,7 @@ pub fn debug_step(
         "focus" => focus(this, cx),
         "type" => {
             input.update(cx, |i, cx| {
-                i.focus(window);
+                i.focus(window, cx);
                 i.insert(&arg.replace("\\n", "\n"), window, cx)
             });
         }

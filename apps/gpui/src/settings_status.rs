@@ -5,7 +5,9 @@ use crate::settings::Page;
 use crate::settings_controls::{self as controls, Choice};
 use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
-use gpui::{AnyElement, Context, Corner, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    Anchor, AnyElement, Context, Focusable, FontWeight, SharedString, Window, div, prelude::*, px,
+};
 use teams_core::{
     Action, MeAction, MeView, MyStatus, Nav, PresenceStatus, PresenceView, StatusDuration,
 };
@@ -151,7 +153,7 @@ pub fn account_button(
             &shell.account_email,
             cx,
         );
-        let pop = controls::popover(this, KEY, Corner::TopRight, content, cx);
+        let pop = controls::popover(this, KEY, Anchor::TopRight, content, cx);
         container = container.child(div().absolute().top_full().right_0().child(pop));
     }
     container.into_any_element()
@@ -417,7 +419,7 @@ pub fn open_note(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>)
         let end = note.len();
         i.set_text(note, Some(end), cx);
     });
-    input.read(cx).focus(window);
+    window.focus(&input.focus_handle(cx), cx);
     cx.notify();
 }
 

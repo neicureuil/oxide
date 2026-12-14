@@ -5,10 +5,11 @@
 use gpui::{
     App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hsla, KeyBinding, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UTF16Selection,
-    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, size,
+    FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hsla, KeyBinding,
+    KeyBindingContextPredicate, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, Style,
+    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill,
+    point, prelude::*, px, size,
 };
 use std::ops::Range;
 use teams_core::{ComposerBlock, ComposerFormat};
@@ -67,6 +68,21 @@ pub const IMAGE_CHARACTER: char = '\u{FFFC}';
 /// Drawn in its place: same UTF-8 length, so offsets still match the text.
 const IMAGE_STAND_IN: char = '\u{25A3}';
 
+/// A binding with `secondary-` (⌘ on macOS, Ctrl elsewhere): gpui resolves it only with the app's OS.
+pub fn os_binding<A: gpui::Action>(
+    keys: &str,
+    action: A,
+    context: Option<&str>,
+    cx: &App,
+) -> KeyBinding {
+    let context = context.map(|c| {
+        KeyBindingContextPredicate::parse(c)
+            .expect("key context")
+            .into()
+    });
+    KeyBinding::load(keys, Box::new(action), context, false, None, cx).expect("key binding")
+}
+
 /// `secondary` is ⌘ on macOS and Ctrl elsewhere (GPUI reads `cmd` as the Windows key there). Moving by word or
 /// line follows each system: ⌥ / ⌘ arrows on macOS, Ctrl arrows and Home / End elsewhere.
 pub fn bind_keys(cx: &mut App) {
@@ -87,20 +103,20 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Enter, c),
         KeyBinding::new("shift-enter", Newline, c),
         KeyBinding::new("alt-enter", Newline, c),
-        KeyBinding::new("secondary-enter", SubmitNow, c),
+        os_binding("secondary-enter", SubmitNow, c, cx),
         KeyBinding::new("escape", Escape, c),
         KeyBinding::new("tab", Tab, c),
-        KeyBinding::new("secondary-a", SelectAll, c),
-        KeyBinding::new("secondary-v", Paste, c),
-        KeyBinding::new("secondary-c", Copy, c),
-        KeyBinding::new("secondary-x", Cut, c),
-        KeyBinding::new("secondary-z", Undo, c),
-        KeyBinding::new("secondary-shift-z", Redo, c),
-        KeyBinding::new("secondary-b", FormatBold, c),
-        KeyBinding::new("secondary-i", FormatItalic, c),
-        KeyBinding::new("secondary-u", FormatUnderline, c),
-        KeyBinding::new("secondary-shift-x", FormatStrike, c),
-        KeyBinding::new("secondary-k", FormatLink, c),
+        os_binding("secondary-a", SelectAll, c, cx),
+        os_binding("secondary-v", Paste, c, cx),
+        os_binding("secondary-c", Copy, c, cx),
+        os_binding("secondary-x", Cut, c, cx),
+        os_binding("secondary-z", Undo, c, cx),
+        os_binding("secondary-shift-z", Redo, c, cx),
+        os_binding("secondary-b", FormatBold, c, cx),
+        os_binding("secondary-i", FormatItalic, c, cx),
+        os_binding("secondary-u", FormatUnderline, c, cx),
+        os_binding("secondary-shift-x", FormatStrike, c, cx),
+        os_binding("secondary-k", FormatLink, c, cx),
     ]);
     #[cfg(target_os = "macos")]
     cx.bind_keys([
@@ -192,7 +208,6 @@ pub struct TextInput {
 }
 
 /// A laid-out paragraph: byte start, top, left inset, line height, its wrapped text and list marker.
-#[derive(Clone)]
 struct Line {
     start: usize,
     top: Pixels,
@@ -366,8 +381,8 @@ impl TextInput {
         self.replace_text_in_range(None, text, window, cx);
         self.typing = None;
     }
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus);
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
     }
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
@@ -856,7 +871,7 @@ impl TextInput {
     fn tab(&mut self, _: &Tab, w: &mut Window, cx: &mut Context<Self>) {
         cx.emit(InputEvent::Tab);
         if !self.completing {
-            w.focus_next();
+            w.focus_next(cx);
         }
     }
     fn show_character_palette(
@@ -937,7 +952,7 @@ impl TextInput {
         cx.emit(RichEvent::Link);
     }
     fn mouse_down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        w.focus(&self.focus);
+        w.focus(&self.focus, cx);
         self.selecting = true;
         self.goal_x = None;
         let at = self.offset_for(e.position);
@@ -1255,13 +1270,6 @@ fn mouse_listener<E: 'static>(
 struct TextElement {
     input: Entity<TextInput>,
     colors: InputColors,
-}
-
-impl IntoElement for TextElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 pub struct Prepaint {
@@ -1737,7 +1745,14 @@ impl Element for TextElement {
                 cx,
             );
             if let Some((x, marker)) = &line.marker {
-                let _ = marker.paint(bounds.origin + point(*x, line.top), line.height, window, cx);
+                let _ = marker.paint(
+                    bounds.origin + point(*x, line.top),
+                    line.height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
             }
         }
         if focus.is_focused(window)
@@ -1804,7 +1819,7 @@ mod tests {
                 }
             })
             .detach();
-            input.read(cx).focus(window);
+            window.focus(&input.focus_handle(cx), cx);
             Host {
                 input,
                 events: Vec::new(),

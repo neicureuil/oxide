@@ -65,7 +65,7 @@ fn run_script(this: &mut Oxide, cx: &mut Context<Oxide>) {
     cx.spawn(async move |this, cx| {
         for step in steps {
             cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
-            let Some(window) = cx.update(|cx| cx.windows().first().copied()).ok().flatten() else { return };
+            let Some(window) = cx.update(|cx| cx.windows().first().copied()) else { return };
             let _ = window.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |this, cx| {
                     eprintln!("OXIDE_SCRIPT: {step}");
