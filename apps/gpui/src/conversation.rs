@@ -7,8 +7,8 @@ use crate::input::{InputEvent, TextInput};
 use crate::oxide::{Oxide, text, tr, trf};
 use crate::widgets::{self, ButtonKind};
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, Context, Entity, FontWeight, SharedString,
-    Subscription, Window, div, list, prelude::*, px,
+    Anchor, AnimationExt, AnyElement, Context, Entity, FontWeight, SharedString, Subscription,
+    Window, div, list, prelude::*, px,
 };
 use std::collections::HashMap;
 use std::time::Duration;
@@ -1034,7 +1034,7 @@ fn typing(this: &Oxide) -> AnyElement {
                 .bg(theme.muted)
                 .with_animation(
                     SharedString::from(format!("typing-dot-{ix}")),
-                    Animation::new(Duration::from_millis(1200)).repeat(),
+                    crate::motion::looping(Duration::from_millis(1200)),
                     move |dot, delta| dot.mb(px(-dot_offset(delta * 1.2, ix))),
                 )
         }));

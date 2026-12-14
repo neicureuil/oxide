@@ -447,8 +447,7 @@ fn welcome(this: &mut Oxide, shell: &Shell) -> AnyElement {
                 glyph
                     .with_animation(
                         "welcome-pulse",
-                        gpui::Animation::new(std::time::Duration::from_millis(1400))
-                            .repeat()
+                        motion::looping(std::time::Duration::from_millis(1400))
                             .with_easing(gpui::pulsating_between(0.35, 1.)),
                         |svg, t| svg.opacity(t),
                     )

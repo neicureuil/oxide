@@ -3,9 +3,9 @@ use crate::icons::{Icon, icon};
 use crate::input::{InputColors, TextInput, field};
 use crate::theme::Theme;
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, AnyView, App, Context, Div, ElementId, Entity,
-    FontWeight, Hsla, IntoElement, MouseButton, Pixels, SharedString, Stateful, Transformation,
-    Window, anchored, deferred, div, percentage, prelude::*, px,
+    Anchor, AnimationExt, AnyElement, AnyView, App, Context, Div, ElementId, Entity, FontWeight,
+    Hsla, IntoElement, MouseButton, Pixels, SharedString, Stateful, Transformation, Window,
+    anchored, deferred, div, percentage, prelude::*, px,
 };
 use std::time::Duration;
 
@@ -183,7 +183,7 @@ pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> AnyElement {
     icon(Icon::Spinner, px(size), color)
         .with_animation(
             id,
-            Animation::new(Duration::from_millis(900)).repeat(),
+            crate::motion::looping(Duration::from_millis(900)),
             |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
         )
         .into_any_element()

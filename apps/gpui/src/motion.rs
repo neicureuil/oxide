@@ -32,8 +32,11 @@ pub fn reduced() -> bool {
         })
     })
 }
-pub fn refresh_reduced() {
-    REDUCED.with(|r| r.set(Some(read_reduced())));
+/// Reads the setting again and hands it to GPUI, which then stops every `with_animation`.
+pub fn refresh_reduced(cx: &mut gpui::App) {
+    let value = read_reduced();
+    REDUCED.with(|r| r.set(Some(value)));
+    cx.set_reduce_motion(value);
 }
 #[cfg(not(target_os = "macos"))]
 fn read_reduced() -> bool {
@@ -67,8 +70,7 @@ impl Curve {
             Curve::Pop => 250,
         })
     }
-    /// Progress along the curve; springs overshoot 1 on purpose, which GPUI's own easing forbids
-    /// (it asserts 0…1), so GPUI runs linear time and this shapes it.
+    /// Progress along the curve; springs overshoot 1 on purpose.
     fn shape(self, t: f32) -> f32 {
         match self {
             Curve::Hover => ease_out(t),
@@ -78,7 +80,7 @@ impl Curve {
         }
     }
     fn animation(self) -> Animation {
-        Animation::new(self.duration())
+        Animation::new(self.duration()).with_easing(move |t| self.shape(t))
     }
 }
 
@@ -105,12 +107,12 @@ pub fn animate<E: IntoElement + 'static>(
     curve: Curve,
     animator: impl Fn(E, f32) -> E + 'static,
 ) -> AnyElement {
-    if reduced() {
-        return animator(element, 1.).into_any_element();
-    }
-    element
-        .with_animation(id, curve.animation(), move |e, t| animator(e, curve.shape(t)))
-        .into_any_element()
+    element.with_animation(id, curve.animation(), animator).into_any_element()
+}
+
+/// A slow decorative loop (spinner, pulse, typing dots): 30 frames a second are enough, and spare redrawing the window.
+pub fn looping(duration: Duration) -> Animation {
+    Animation::new(duration).repeat().with_max_fps(30.)
 }
 
 /// Fades in.
@@ -120,9 +122,6 @@ pub fn fade_in<E: IntoElement + Styled + 'static>(element: E, id: impl Into<Elem
 
 /// Fades in after a short wait, so fast loads do not flash a spinner (`LoadingLabel`).
 pub fn fade_in_late<E: IntoElement + Styled + 'static>(element: E, id: impl Into<ElementId>) -> AnyElement {
-    if reduced() {
-        return element.into_any_element();
-    }
     element
         .with_animation(
             id,
@@ -171,16 +170,12 @@ pub fn hover_fill(element: Stateful<Div>, key: impl Into<SharedString>, color: H
     let layer = match state {
         // Never hovered: nothing to draw, and nothing to fade out on first appearance.
         None => None,
-        Some(on) if reduced() => on.then(|| layer.into_any_element()),
         Some(on) => Some(
             layer
                 .with_animation(
                     ElementId::Name(format!("{key}-hover-{on}").into()),
                     Curve::Hover.animation(),
-                    move |d, t| {
-                        let t = Curve::Hover.shape(t);
-                        d.opacity(if on { t } else { 1. - t })
-                    },
+                    move |d, t| d.opacity(if on { t } else { 1. - t }),
                 )
                 .into_any_element(),
         ),
@@ -306,6 +301,7 @@ pub fn shimmer_shape(shape: Div, id: impl Into<ElementId>, x: f32, sweep: f32, t
         ))
         .with_animation(
             id,
+            // Not `looping`: at 30 frames a second the band would jump about 16 points each.
             Animation::new(Duration::from_millis(1300)).repeat(),
             move |e, t| e.left(px(-band + t * (sweep + band * 1.6) - x)),
         );

@@ -185,7 +185,7 @@ impl Oxide {
                 cx.background_spawn(async { crate::platform_memory::relieve() }).detach();
             }
             // Reduce motion may have changed in System Settings meanwhile.
-            crate::motion::refresh_reduced();
+            crate::motion::refresh_reduced(cx);
             this.core.set_active(this.active);
             cx.notify();
         })
@@ -352,8 +352,7 @@ impl Oxide {
 
     fn apply_update(&mut self, update: Update, cx: &mut Context<Self>) {
         if let Some(ids) = update.avatar_ids {
-            let (wanted, dropped) = self.avatars.keep(ids);
-            release_images(dropped, None, cx);
+            let wanted = self.avatars.keep(ids);
             for id in wanted {
                 let core = self.core.clone();
                 let decoded = cx.background_spawn(async move {
@@ -367,9 +366,7 @@ impl Oxide {
                         if let Some(image) = image
                             && this.avatars.kept.contains(&id)
                         {
-                            if let Some(old) = this.avatars.images.insert(id, image) {
-                                release_images(vec![old], None, cx);
-                            }
+                            this.avatars.images.insert(id, image);
                             cx.notify();
                         }
                     });
@@ -491,15 +488,8 @@ impl Oxide {
 
     fn keep_images(&mut self, srcs: Vec<String>, cx: &mut Context<Self>) {
         self.images.kept = srcs.into_iter().collect();
-        let gone: Vec<String> = self
-            .images
-            .images
-            .keys()
-            .filter(|src| !self.images.kept.contains(*src))
-            .cloned()
-            .collect();
-        let dropped = gone.iter().filter_map(|src| self.images.images.remove(src)).collect();
-        release_images(dropped, None, cx);
+        let kept = &self.images.kept;
+        self.images.images.retain(|src, _| kept.contains(src));
         let wanted: Vec<String> = self
             .images
             .kept
@@ -523,9 +513,7 @@ impl Oxide {
                     if let Some(image) = image
                         && this.images.kept.contains(&src)
                     {
-                        if let Some(old) = this.images.images.insert(src, image) {
-                            release_images(vec![old], None, cx);
-                        }
+                        this.images.images.insert(src, image);
                         cx.notify();
                     }
                 });
@@ -663,15 +651,6 @@ impl Oxide {
     }
 }
 
-/// Frees pictures the app no longer holds from the windows' GPU atlases: GPUI keeps an uploaded image
-/// there until told, so dropping our `Arc` alone would leave its texture behind for good. `window` is the
-/// window being drawn, if any: GPUI cannot reach it through the app while it is.
-pub fn release_images(images: Vec<Arc<RenderImage>>, mut window: Option<&mut Window>, cx: &mut gpui::App) {
-    for image in images {
-        cx.drop_image(image, window.as_deref_mut());
-    }
-}
-
 fn is_dark(appearance: gpui::WindowAppearance) -> bool {
     matches!(
         appearance,
@@ -694,7 +673,6 @@ pub fn initials(name: &str) -> SharedString {
 
 impl Render for Oxide {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::media_video::sweep(window);
         shell::root(self, window, cx)
     }
 }

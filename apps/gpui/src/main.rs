@@ -126,6 +126,7 @@ fn main() {
             ])
             .expect("bundled fonts");
 
+        motion::refresh_reduced(cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         input::bind_keys(cx);
         shell::bind_keys(cx);

@@ -38,32 +38,18 @@ pub struct Thumbs {
 }
 
 impl Thumbs {
-    /// Forgets every picture; returns the decoded ones, to free on the GPU.
-    pub fn clear(&mut self) -> Vec<Arc<RenderImage>> {
+    /// Forgets every picture.
+    pub fn clear(&mut self) {
         if self.pictures.is_empty() && self.queue.is_empty() {
-            return Vec::new();
+            return;
         }
         self.queue.clear();
         self.running = 0;
         self.generation += 1;
         self.revealed.clear();
         self.reveal_scheduled = false;
-        let arrived: Vec<Arc<RenderImage>> = self
-            .arrived
-            .drain(..)
-            .filter_map(|(_, thumb)| match thumb {
-                Thumb::Ready(image) => Some(image),
-                _ => None,
-            })
-            .collect();
-        self.pictures
-            .drain()
-            .filter_map(|(_, thumb)| match thumb {
-                Thumb::Ready(image) => Some(image),
-                _ => None,
-            })
-            .chain(arrived)
-            .collect()
+        self.arrived.clear();
+        self.pictures.clear();
     }
 
     /// Shown in the last moment: drawn with a fade in.

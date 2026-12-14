@@ -17,9 +17,9 @@ use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
 use futures::StreamExt;
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, App, Bounds, Context, FocusHandle, FontWeight,
-    Hsla, KeyDownEvent, Render, SharedString, Task, TitlebarOptions, WeakEntity, Window,
-    WindowBounds, WindowHandle, WindowOptions, anchored, deferred, div, prelude::*, px, rgb, size,
+    Anchor, AnimationExt, AnyElement, App, Bounds, Context, FocusHandle, FontWeight, Hsla,
+    KeyDownEvent, Render, SharedString, Task, TitlebarOptions, WeakEntity, Window, WindowBounds,
+    WindowHandle, WindowOptions, anchored, deferred, div, prelude::*, px, rgb, size,
 };
 use std::time::{Duration, Instant, SystemTime};
 use teams_core::{
@@ -342,7 +342,6 @@ impl Render for CallView {
             return div().into_any_element();
         };
         let keys = self.oxide.clone();
-        crate::media_video::sweep(window);
         let content = oxide.update(cx, |this, cx| root(this, window, cx));
         div()
             .size_full()
@@ -415,7 +414,7 @@ fn root(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) -> AnyEl
     } else {
         div().into_any_element()
     };
-    let picker = call_share_picker::view(this, window, cx);
+    let picker = call_share_picker::view(this, cx);
     div()
         .size_full()
         .relative()
@@ -1992,7 +1991,7 @@ fn ringing_avatar(this: &mut Oxide, call: &ActiveCallView) -> AnyElement {
             .border_color(theme.accent.opacity(0.5))
             .with_animation(
                 SharedString::from(format!("ring-wave-{offset}")),
-                Animation::new(Duration::from_millis(1600)).repeat(),
+                crate::motion::looping(Duration::from_millis(1600)),
                 move |d, delta| {
                     let t = (delta + offset) % 1.;
                     // easeOut, from the avatar's size to 1.9 times it, fading.
@@ -2007,7 +2006,10 @@ fn ringing_avatar(this: &mut Oxide, call: &ActiveCallView) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .when(ringing, |d| d.child(wave(0.)).child(wave(0.5)))
+        // Frozen by reduced motion, the waves would be two still rings: none instead.
+        .when(ringing && !crate::motion::reduced(), |d| {
+            d.child(wave(0.)).child(wave(0.5))
+        })
         .child(avatar)
         .into_any_element()
 }
