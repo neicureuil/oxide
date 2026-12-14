@@ -7,7 +7,7 @@ use crate::sidebar;
 use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
 use gpui::{
-    AnyElement, Context, Corner, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
+    Anchor, AnyElement, Context, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
     SharedString, Window, div, list, prelude::*, px, rgb,
 };
 use teams_core::{
@@ -687,7 +687,7 @@ fn event_details(
                         )
                         .when(open, |d| {
                             d.child(widgets::popover(
-                                Corner::TopLeft,
+                                Anchor::TopLeft,
                                 menu,
                                 &theme,
                                 move |_, cx| {

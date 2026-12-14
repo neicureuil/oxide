@@ -7,8 +7,8 @@ use crate::settings_controls::{self as controls, Choice};
 use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, SharedString, Subscription, Task,
-    Window, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Entity, Focusable, FontWeight, SharedString,
+    Subscription, Task, Window, div, prelude::*, px,
 };
 use std::time::Duration;
 use teams_core::{
@@ -81,7 +81,7 @@ fn creation_fields(
         cx.subscribe(&name, on_event),
         cx.subscribe(&description, on_event),
     ];
-    name.read(cx).focus(window);
+    window.focus(&name.focus_handle(cx), cx);
     (name, description, subscriptions)
 }
 

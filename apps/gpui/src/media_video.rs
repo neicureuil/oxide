@@ -2,7 +2,7 @@
 //! drops the next ones until the window has drawn it, and converts on the engine's thread.
 //!
 //! macOS: a full-range NV12 `CVPixelBuffer` (the decoder's or camera's own when it already is one), drawn by GPUI's
-//! `surface`. Elsewhere: BGRA in a `RenderImage`, painted as an image and taken out of the window's atlas once replaced.
+//! `surface`. Elsewhere: BGRA in a `RenderImage`, painted as an image.
 use crate::media_engine::{MediaMsg, Window as Target};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{AnyElement, div, prelude::*};
@@ -26,9 +26,6 @@ pub struct FrameSlot {
     /// Reused NV12 buffers, rebuilt when the resolution changes.
     #[cfg(target_os = "macos")]
     pool: Mutex<Option<mac::Pool>>,
-    /// Images each window last painted, taken out of its atlas when the next one replaces them.
-    #[cfg(not(target_os = "macos"))]
-    shown: Mutex<Vec<(gpui::WindowId, Arc<gpui::RenderImage>)>>,
     wake: UnboundedSender<MediaMsg>,
     target: Target,
 }
@@ -41,8 +38,6 @@ impl FrameSlot {
             mirrored,
             #[cfg(target_os = "macos")]
             pool: Mutex::new(None),
-            #[cfg(not(target_os = "macos"))]
-            shown: Mutex::new(Vec::new()),
             wake,
             target,
         })
@@ -533,7 +528,12 @@ mod mac {
 
     /// The picture, filling (`fit`: whole, letterboxed) the box.
     pub(super) fn picture(picture: Picture, fit: bool) -> AnyElement {
-        gpui::surface(picture.0)
+        // gpui 0.3 takes objc2's type: the same CoreVideo buffer, retained once more.
+        let pixels = std::ptr::NonNull::new(
+            picture.0.as_concrete_TypeRef() as *mut objc2_core_video::CVPixelBuffer
+        )
+        .expect("retained pixel buffer");
+        gpui::surface(unsafe { objc2_core_foundation::CFRetained::retain(pixels) })
             .object_fit(if fit {
                 gpui::ObjectFit::Contain
             } else {
@@ -549,7 +549,7 @@ mod mac {
 #[cfg(not(target_os = "macos"))]
 mod other {
     use super::*;
-    use gpui::{Bounds, Corners, RenderImage, Window, canvas, point, px, size};
+    use gpui::{Bounds, Corners, RenderImage, canvas, point, px, size};
 
     pub type Picture = Arc<RenderImage>;
 
@@ -567,37 +567,13 @@ mod other {
             let image = image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
             Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
         }
-
-        /// Notes that `window` now shows `image`, and takes the one it showed before out of its atlas.
-        fn shown_in(&self, image: &Picture, window: &mut Window) {
-            let id = window.window_handle().window_id();
-            let mut shown = self.shown.lock().unwrap();
-            match shown.iter_mut().find(|(w, _)| *w == id) {
-                Some((_, last)) if Arc::ptr_eq(last, image) => {}
-                Some((_, last)) => {
-                    let old = std::mem::replace(last, image.clone());
-                    let _ = window.drop_image(old);
-                }
-                None => shown.push((id, image.clone())),
-            }
-        }
-    }
-
-    impl Drop for FrameSlot {
-        fn drop(&mut self) {
-            // The windows free them the next time they draw (`sweep`).
-            for (window, image) in std::mem::take(&mut *self.shown.lock().unwrap()) {
-                retire(window, image);
-            }
-        }
     }
 
     /// The picture, filling (`fit`: whole, letterboxed) the box.
-    pub(super) fn picture(slot: Arc<FrameSlot>, picture: Picture, fit: bool) -> AnyElement {
+    pub(super) fn picture(picture: Picture, fit: bool) -> AnyElement {
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                slot.shown_in(&picture, window);
                 let source = picture.size(0);
                 let (iw, ih) = (source.width.0 as f32, source.height.0 as f32);
                 let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
@@ -622,26 +598,6 @@ mod other {
     }
 }
 
-/// Images no longer drawn but still in a window's atlas: video frames of slots gone since, share sheet thumbnails.
-static RETIRED: Mutex<Vec<(gpui::WindowId, Arc<gpui::RenderImage>)>> = Mutex::new(Vec::new());
-
-/// Frees `image` from `window`'s atlas the next time that window draws.
-pub fn retire(window: gpui::WindowId, image: Arc<gpui::RenderImage>) {
-    RETIRED.lock().unwrap().push((window, image));
-}
-
-/// Frees the images retired from this window; called as each window draws.
-pub fn sweep(window: &mut gpui::Window) {
-    let id = window.window_handle().window_id();
-    let mut retired = RETIRED.lock().unwrap();
-    if retired.is_empty() {
-        return;
-    }
-    for (_, image) in retired.extract_if(.., |(w, _)| *w == id) {
-        let _ = window.drop_image(image);
-    }
-}
-
 /// The video of `slot`, filling (`fit`: whole picture, letterboxed) a black box; nothing drawn before a first frame.
 pub fn view(slot: &Arc<FrameSlot>, fit: bool) -> AnyElement {
     let picture = slot.take();
@@ -653,7 +609,7 @@ pub fn view(slot: &Arc<FrameSlot>, fit: bool) -> AnyElement {
             #[cfg(target_os = "macos")]
             let element = mac::picture(picture, fit);
             #[cfg(not(target_os = "macos"))]
-            let element = other::picture(slot.clone(), picture, fit);
+            let element = other::picture(picture, fit);
             d.child(element)
         })
         .into_any_element()

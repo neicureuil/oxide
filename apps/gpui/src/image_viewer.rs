@@ -7,7 +7,7 @@ use crate::oxide::{Oxide, tr};
 use crate::widgets;
 use gpui::{
     AnyElement, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Point, RenderImage, ScrollWheelEvent, Size, Window, div, img, point,
+    MouseMoveEvent, Pixels, Point, RenderImage, ScrollEvent, Size, Window, div, img, point,
     prelude::*, px, size,
 };
 use std::sync::Arc;
@@ -198,7 +198,7 @@ pub fn overlay(
     let ui = &mut this.ui.image_viewer;
     if ui.wants_focus {
         ui.wants_focus = false;
-        window.focus(&ui.focus);
+        window.focus(&ui.focus, cx);
     }
     let viewport = window.viewport_size();
     let area = size(
@@ -368,27 +368,25 @@ pub fn overlay(
             MouseButton::Left,
             cx.listener(|this, _, _, _| this.ui.image_viewer.drag = None),
         )
-        .on_scroll_wheel(
-            cx.listener(move |this, event: &ScrollWheelEvent, window, cx| {
-                let dy = f32::from(event.delta.pixel_delta(px(16.)).y);
-                if dy == 0. {
-                    return;
-                }
-                let speed = if event.delta.precise() {
-                    0.01
-                } else {
-                    0.1 / 16.
-                };
-                let viewport = window.viewport_size();
-                let anchor = point(
-                    f32::from(event.position.x) - f32::from(viewport.width) / 2.,
-                    f32::from(event.position.y)
-                        - (TOP + BAR + (f32::from(viewport.height) - TOP - BAR) / 2.),
-                );
-                let zoom = this.ui.image_viewer.zoom;
-                set_zoom(this, zoom * (dy * speed).exp(), anchor, cx);
-            }),
-        );
+        .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+            let dy = f32::from(event.delta.pixel_delta(px(16.)).y);
+            if dy == 0. {
+                return;
+            }
+            let speed = if event.delta.precise() {
+                0.01
+            } else {
+                0.1 / 16.
+            };
+            let viewport = window.viewport_size();
+            let anchor = point(
+                f32::from(event.position.x) - f32::from(viewport.width) / 2.,
+                f32::from(event.position.y)
+                    - (TOP + BAR + (f32::from(viewport.height) - TOP - BAR) / 2.),
+            );
+            let zoom = this.ui.image_viewer.zoom;
+            set_zoom(this, zoom * (dy * speed).exp(), anchor, cx);
+        }));
     Some(
         // Fades over the window, as Swift's viewer comes in with `.transition(.opacity)`.
         gpui::deferred(crate::motion::fade_in(
@@ -408,7 +406,7 @@ pub fn overlay(
                 .text_color(theme.text)
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                     let key = event.keystroke.key.as_str();
-                    let cmd = event.keystroke.modifiers.secondary();
+                    let cmd = event.keystroke.modifiers.secondary(cx);
                     let zoom = this.ui.image_viewer.zoom;
                     match key {
                         "escape" => close(this, cx),

@@ -250,7 +250,7 @@ fn prepare(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) {
             }
         }));
         if window.focused(cx).is_none() {
-            window.focus(&ui.focus);
+            window.focus(&ui.focus, cx);
         }
     }
     if ui.rail_anchor != ui.anchor {
@@ -430,10 +430,10 @@ fn draw(
             cx.stop_propagation();
             cx.notify();
         }))
-        .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
+        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
             // Clicking the calendar takes the focus back for the arrow keys.
             if !focus.is_focused(window) {
-                window.focus(&focus);
+                window.focus(&focus, cx);
             }
         })
         .child(toolbar(this, &days, model, &theme, cx))

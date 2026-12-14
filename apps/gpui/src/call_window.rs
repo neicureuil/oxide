@@ -17,9 +17,9 @@ use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
 use futures::StreamExt;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Bounds, Context, Corner, FocusHandle, FontWeight,
-    Hsla, KeyDownEvent, Render, SharedString, Task, TitlebarOptions, WeakEntity, Window,
-    WindowBounds, WindowHandle, WindowOptions, anchored, deferred, div, prelude::*, px, rgb, size,
+    Anchor, AnimationExt, AnyElement, App, Bounds, Context, FocusHandle, FontWeight, Hsla,
+    KeyDownEvent, Render, SharedString, Task, TitlebarOptions, WeakEntity, Window, WindowBounds,
+    WindowHandle, WindowOptions, anchored, deferred, div, prelude::*, px, rgb, size,
 };
 use std::time::{Duration, Instant, SystemTime};
 use teams_core::{
@@ -217,7 +217,7 @@ fn open_window(this: &mut Oxide, title: String, cx: &mut Context<Oxide>) {
             bounds.origin.x += px(420.);
         }
         let view = oxide.clone();
-        let handle = cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(560.), px(420.))),
@@ -231,19 +231,23 @@ fn open_window(this: &mut Oxide, title: String, cx: &mut Context<Oxide>) {
             },
             |window, cx| cx.new(|cx| CallView::new(view, window, cx)),
         );
-        let _ = oxide.update(cx, |this, cx| {
-            this.ui.call.opening = false;
-            this.ui.call.window = handle.ok();
-            start_ticker(this, cx);
-            // The call may have ended while the window opened.
-            if !this
-                .call
-                .as_ref()
-                .is_some_and(|p| p.prejoin.is_some() || p.active.is_some())
-            {
-                close_window(this, cx);
-            }
-        });
+        cx.spawn(async move |cx| {
+            let handle = opening.await;
+            let _ = oxide.update(cx, |this, cx| {
+                this.ui.call.opening = false;
+                this.ui.call.window = handle.ok();
+                start_ticker(this, cx);
+                // The call may have ended while the window opened.
+                if !this
+                    .call
+                    .as_ref()
+                    .is_some_and(|p| p.prejoin.is_some() || p.active.is_some())
+                {
+                    close_window(this, cx);
+                }
+            });
+        })
+        .detach();
     });
 }
 
@@ -322,7 +326,7 @@ pub struct CallView {
 impl CallView {
     fn new(oxide: WeakEntity<Oxide>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         let closing = oxide.clone();
         window.on_window_should_close(cx, move |_, cx| {
             let _ = closing.update(cx, |this, _| window_closing(this));
@@ -338,7 +342,6 @@ impl Render for CallView {
             return div().into_any_element();
         };
         let keys = self.oxide.clone();
-        crate::media_video::sweep(window);
         let content = oxide.update(cx, |this, cx| root(this, window, cx));
         div()
             .size_full()
@@ -360,7 +363,7 @@ fn key_down(this: &mut Oxide, event: &KeyDownEvent, _window: &mut Window, cx: &m
     let m = &keystroke.modifiers;
     let key = keystroke.key.as_str();
     // ⌘⇧ on macOS, Ctrl+Shift elsewhere, as Teams does.
-    let command_shift = m.secondary() && m.shift && !m.alt && !(m.platform && m.control);
+    let command_shift = m.secondary(cx) && m.shift && !m.alt && !(m.platform && m.control);
     if let Some(prejoin) = &part.prejoin {
         match key {
             "escape" => send(this, CallAction::CancelJoin),
@@ -411,7 +414,7 @@ fn root(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) -> AnyEl
     } else {
         div().into_any_element()
     };
-    let picker = call_share_picker::view(this, window, cx);
+    let picker = call_share_picker::view(this, cx);
     div()
         .size_full()
         .relative()
@@ -1407,7 +1410,7 @@ fn menu_up(
 ) -> AnyElement {
     deferred(
         anchored()
-            .anchor(Corner::BottomLeft)
+            .anchor(Anchor::BottomLeft)
             .snap_to_window_with_margin(px(8.))
             .child(
                 div()
@@ -1988,7 +1991,7 @@ fn ringing_avatar(this: &mut Oxide, call: &ActiveCallView) -> AnyElement {
             .border_color(theme.accent.opacity(0.5))
             .with_animation(
                 SharedString::from(format!("ring-wave-{offset}")),
-                Animation::new(Duration::from_millis(1600)).repeat(),
+                crate::motion::looping(Duration::from_millis(1600)),
                 move |d, delta| {
                     let t = (delta + offset) % 1.;
                     // easeOut, from the avatar's size to 1.9 times it, fading.
@@ -2003,7 +2006,10 @@ fn ringing_avatar(this: &mut Oxide, call: &ActiveCallView) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .when(ringing, |d| d.child(wave(0.)).child(wave(0.5)))
+        // Frozen by reduced motion, the waves would be two still rings: none instead.
+        .when(ringing && !crate::motion::reduced(), |d| {
+            d.child(wave(0.)).child(wave(0.5))
+        })
         .child(avatar)
         .into_any_element()
 }

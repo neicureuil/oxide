@@ -5,7 +5,7 @@ use crate::oxide::Oxide;
 use crate::theme::Theme;
 use crate::widgets;
 use gpui::{
-    AnyElement, Context, Corner, Div, FontWeight, SharedString, Window, div, prelude::*, px,
+    Anchor, AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px,
 };
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -119,7 +119,7 @@ pub fn toggle(this: &mut Oxide, key: &str, cx: &mut Context<Oxide>) {
 pub fn popover(
     this: &mut Oxide,
     key: &str,
-    corner: Corner,
+    corner: Anchor,
     content: impl IntoElement,
     cx: &mut Context<Oxide>,
 ) -> AnyElement {
@@ -270,7 +270,7 @@ pub fn dropdown(
                 );
             }
         } else {
-            let pop = popover(this, key, Corner::TopRight, menu, cx);
+            let pop = popover(this, key, Anchor::TopRight, menu, cx);
             container = container.child(div().absolute().top_full().right_0().child(pop));
         }
     }

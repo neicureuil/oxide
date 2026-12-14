@@ -9,9 +9,9 @@ use crate::oxide::{Oxide, tr, trf};
 use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, FontWeight, KeyDownEvent,
-    ListAlignment, ListState, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window,
-    div, list, prelude::*, px, uniform_list,
+    AnyElement, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
+    KeyDownEvent, ListAlignment, ListState, ScrollStrategy, SharedString, Task,
+    UniformListScrollHandle, Window, div, list, prelude::*, px, uniform_list,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -423,7 +423,7 @@ fn table(this: &mut Oxide, view: &BrowserView, cx: &mut Context<Oxide>) -> AnyEl
                         .collect::<Vec<_>>()
                 }),
             )
-            .track_scroll(this.ui.files.table.clone())
+            .track_scroll(&this.ui.files.table)
             .flex_1(),
         )
         .track_focus(&focus)
@@ -616,7 +616,7 @@ fn entry_row(
         )
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.ui.files.selected = Some(clicked.key.clone());
-            window.focus(&this.ui.files.table_focus);
+            window.focus(&this.ui.files.table_focus, cx);
             if event.click_count() >= 2 {
                 open_entry(this, &clicked, window);
             }
@@ -1062,7 +1062,7 @@ fn ask_name(this: &mut Oxide, naming: Naming, window: &mut Window, cx: &mut Cont
         .files
         .name
         .update(cx, |i, cx| i.set_text(initial, None, cx));
-    this.ui.files.name.read(cx).focus(window);
+    window.focus(&this.ui.files.name.focus_handle(cx), cx);
     this.ui.files.naming = Some(naming);
     cx.notify();
 }
@@ -1271,7 +1271,7 @@ pub fn debug_step(
         "select" => {
             let Some(entry) = entry else { return false };
             this.ui.files.selected = Some(entry.key);
-            window.focus(&this.ui.files.table_focus);
+            window.focus(&this.ui.files.table_focus, cx);
         }
         "menu" | "colors" => {
             let Some(entry) = entry else { return false };

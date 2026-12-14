@@ -4,8 +4,8 @@ use crate::media_video::{self, VideoFeed};
 use crate::oxide::{Oxide, tr, trf};
 use crate::widgets;
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Corner, FontWeight, MouseButton, Pixels, Point,
-    Window, anchored, deferred, div, ease_in_out, prelude::*, px,
+    Anchor, AnimationExt, AnyElement, Context, FontWeight, MouseButton, Pixels, Point, Window,
+    anchored, deferred, div, ease_in_out, prelude::*, px,
 };
 use std::rc::Rc;
 use std::time::Duration;
@@ -570,8 +570,7 @@ fn participant(this: &mut Oxide, tile: &Tile, small: bool, pinned: bool) -> AnyE
                                     .border_color(theme.accent)
                                     .with_animation(
                                         gpui::SharedString::from(format!("pulse-{}", tile.id)),
-                                        Animation::new(Duration::from_millis(1200))
-                                            .repeat()
+                                        crate::motion::looping(Duration::from_millis(1200))
                                             .with_easing(ease_in_out),
                                         move |d, delta| {
                                             // 0.6 s out and back, as the macOS app's autoreversing pulse.
@@ -689,7 +688,7 @@ fn tile_menu(this: &mut Oxide, cx: &mut Context<Oxide>) -> Option<AnyElement> {
         deferred(
             anchored()
                 .position(position)
-                .anchor(Corner::TopLeft)
+                .anchor(Anchor::TopLeft)
                 .snap_to_window_with_margin(px(8.))
                 .child(
                     div()

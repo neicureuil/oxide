@@ -9,7 +9,7 @@ use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
 use crate::{composer_emoji, composer_extensions, composer_fun, composer_thumbs, composer_toolbar};
 use gpui::{
-    AnyElement, Context, Corner, Entity, ExternalPaths, FontWeight, MouseDownEvent,
+    Anchor, AnyElement, Context, Entity, ExternalPaths, Focusable, FontWeight, MouseDownEvent,
     PathPromptOptions, ScrollHandle, Subscription, Window, anchored, deferred, div, img,
     prelude::*, px,
 };
@@ -52,10 +52,8 @@ pub struct Ui {
     pub apps: composer_extensions::Flyout,
     pub toolbar: composer_toolbar::Toolbar,
     pub thumbs: composer_thumbs::Thumbs,
-    /// Small previews of the images pasted in the draft, by attachment id (and whether the core's view has
-    /// listed it yet), and the window drawing them.
+    /// Small previews of the images pasted in the draft, by attachment id, and whether the core's view listed it yet.
     pasted: Vec<(String, Arc<gpui::RenderImage>, bool)>,
-    pasted_window: Option<gpui::WindowId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -110,7 +108,6 @@ impl Ui {
             toolbar: composer_toolbar::Toolbar::new(window, cx),
             thumbs: composer_thumbs::Thumbs::default(),
             pasted: Vec::new(),
-            pasted_window: None,
             _subscriptions: subscriptions,
         }
     }
@@ -372,27 +369,19 @@ fn pasted_preview(png: &[u8]) -> Option<Arc<gpui::RenderImage>> {
 }
 
 /// The images pasted in the draft, in a row above the text: the editor shows each as a placeholder character.
-fn pasted_strip(
-    this: &mut Oxide,
-    view: &ComposerView,
-    window: &mut Window,
-) -> Option<AnyElement> {
+fn pasted_strip(this: &mut Oxide, view: &ComposerView) -> Option<AnyElement> {
     let ui = &mut this.ui.composer;
-    // Forget the previews of images taken out of the draft (or sent), and free them from the window's atlas.
-    let window_id = window.window_handle().window_id();
-    for (id, image, seen) in std::mem::take(&mut ui.pasted) {
-        let listed = view.attachments.iter().any(|a| a.inline && a.id == id);
+    // Forget the previews of images taken out of the draft (or sent).
+    ui.pasted.retain_mut(|(id, _, seen)| {
+        let listed = view.attachments.iter().any(|a| a.inline && a.id == *id);
         // Not listed yet right after the paste: the core adds it on its next update.
-        if listed || !seen {
-            ui.pasted.push((id, image, seen || listed));
-        } else if let Some(drawn_in) = ui.pasted_window {
-            crate::media_video::retire(drawn_in, image);
-        }
-    }
+        let keep = listed || !*seen;
+        *seen |= listed;
+        keep
+    });
     if ui.pasted.is_empty() {
         return None;
     }
-    ui.pasted_window = Some(window_id);
     let theme = this.theme;
     let tiles = view.attachments.iter().filter(|a| a.inline && a.error.is_none()).filter_map(|a| {
         let image = ui.pasted.iter().find(|(id, _, _)| *id == a.id)?.1.clone();
@@ -512,7 +501,7 @@ pub fn float(
 ) -> AnyElement {
     deferred(
         anchored()
-            .anchor(Corner::BottomLeft)
+            .anchor(Anchor::BottomLeft)
             .snap_to_window_with_margin(px(8.))
             .child(
                 div()
@@ -675,7 +664,7 @@ pub fn composer(
                 .child(field(&subject, widgets::input_colors(&theme), cx)),
         );
     }
-    if let Some(strip) = pasted_strip(this, &view, window) {
+    if let Some(strip) = pasted_strip(this, &view) {
         column = column.child(strip);
     }
     column = column.child(editor(this, 140., cx));
@@ -748,7 +737,7 @@ fn prepare(this: &mut Oxide, placeholder: String, window: &mut Window, cx: &mut 
     if focus || refocus {
         let input = ui.input.clone();
         input.update(cx, |input, cx| {
-            input.focus(window);
+            input.focus(window, cx);
             if focus {
                 let end = input.text().len();
                 input.select(end..end, cx);
@@ -920,7 +909,7 @@ pub fn format_toggle(formatting: bool, theme: &Theme, cx: &mut Context<Oxide>) -
         ))
         .on_click(cx.listener(|this, _, window, cx| {
             this.ui.composer.formatting = !this.ui.composer.formatting;
-            this.ui.composer.input.read(cx).focus(window);
+            window.focus(&this.ui.composer.input.focus_handle(cx), cx);
             cx.notify();
         }))
         .into_any_element()
@@ -956,7 +945,7 @@ pub fn mention_button(theme: &Theme, cx: &mut Context<Oxide>) -> AnyElement {
         ))
         .on_click(cx.listener(|this, _, window, cx| {
             start_mention(this, cx);
-            this.ui.composer.input.read(cx).focus(window);
+            window.focus(&this.ui.composer.input.focus_handle(cx), cx);
         }))
         .into_any_element()
 }
@@ -1061,7 +1050,7 @@ fn delivery_options(
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.send(Action::SetImportance { importance: value });
                         this.close_popup(cx);
-                        this.ui.composer.input.read(cx).focus(window);
+                        window.focus(&this.ui.composer.input.focus_handle(cx), cx);
                     })),
                 );
             }
@@ -1358,8 +1347,7 @@ pub fn overlay(
 ) -> Option<AnyElement> {
     // Pictures of the pickers are kept only while one is open.
     if ![EMOJI, FUN, APPS].iter().any(|k| this.popup_open(k)) {
-        let dropped = this.ui.composer.thumbs.clear();
-        crate::oxide::release_images(dropped, Some(window), cx);
+        this.ui.composer.thumbs.clear();
     }
     if !this.popup_open(EMOJI) {
         composer_emoji::closed(this);
@@ -1389,7 +1377,7 @@ pub fn debug_step(
         "focus" => focus(this, cx),
         "type" => {
             input.update(cx, |i, cx| {
-                i.focus(window);
+                i.focus(window, cx);
                 i.insert(&arg.replace("\\n", "\n"), window, cx)
             });
         }

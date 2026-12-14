@@ -6,7 +6,7 @@ use crate::media_engine::MediaMsg;
 use crate::oxide::{Oxide, tr, trf};
 use crate::widgets::{self, ButtonKind};
 use futures::channel::mpsc::UnboundedSender;
-use gpui::{AnyElement, Context, FontWeight, RenderImage, Window, div, img, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, RenderImage, div, img, prelude::*, px};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use teams_core::{Action, CallAction};
@@ -50,8 +50,6 @@ pub struct ScreenPicker {
     loading: bool,
     /// Tells the sources thread to stop once the sheet closes.
     cancelled: Arc<AtomicBool>,
-    /// The window drawing the thumbnails, whose atlas frees them once the sheet closes.
-    drawn_in: Option<gpui::WindowId>,
 }
 
 impl ScreenPicker {
@@ -63,13 +61,6 @@ impl ScreenPicker {
 impl Drop for ScreenPicker {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
-        if let Some(window) = self.drawn_in {
-            for source in self.screens.iter_mut().chain(self.windows.iter_mut()) {
-                if let Some(image) = source.thumbnail.take() {
-                    crate::media_video::retire(window, image);
-                }
-            }
-        }
     }
 }
 
@@ -229,7 +220,6 @@ pub fn open(this: &mut Oxide) {
         allowed,
         loading: allowed,
         cancelled,
-        drawn_in: None,
     });
 }
 
@@ -343,9 +333,7 @@ fn section(
 }
 
 /// The sheet over the call window.
-pub fn view(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) -> Option<AnyElement> {
-    let picker = this.ui.call.picker.as_mut()?;
-    picker.drawn_in = Some(window.window_handle().window_id());
+pub fn view(this: &Oxide, cx: &mut Context<Oxide>) -> Option<AnyElement> {
     let picker = this.ui.call.picker.as_ref()?;
     let theme = this.theme;
     let allowed = picker.allowed;

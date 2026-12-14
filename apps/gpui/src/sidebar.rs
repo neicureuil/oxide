@@ -518,8 +518,8 @@ fn chat_row(this: &mut Oxide, row: &ChatRow, focused: bool, cx: &mut Context<Oxi
                 ),
         )
         .tooltip(widgets::tooltip(row.title.clone(), theme))
-        .on_click(cx.listener(move |this, _, window, _| {
-            window.focus(&this.ui.sidebar.focus);
+        .on_click(cx.listener(move |this, _, window, cx| {
+            window.focus(&this.ui.sidebar.focus, cx);
             this.send(Action::Select {
                 target: Target {
                     team: team.clone(),
@@ -787,7 +787,7 @@ pub fn debug_step(
                 cx,
             );
         }
-        "focus" => window.focus(&this.ui.sidebar.focus),
+        "focus" => window.focus(&this.ui.sidebar.focus, cx),
         "down" => move_selection(this, 1),
         "up" => move_selection(this, -1),
         _ => return false,

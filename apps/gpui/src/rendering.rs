@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 /// What this launch applied, to tell when the setting waits for a restart.
 static APPLIED: OnceLock<Prefs> = OnceLock::new();
 
-/// Sets the environment GPUI reads; call before `Application::new`, while the process has one thread.
+/// Sets the environment GPUI reads; call before `gpui_platform::application`, while the process has one thread.
 pub fn apply(prefs: &Prefs) {
     let _ = APPLIED.set(prefs.clone());
     #[cfg(target_os = "linux")]

@@ -10,8 +10,8 @@ use crate::oxide::{Oxide, tr, trf};
 use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, FontWeight, ScrollHandle, Stateful, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Div, ElementId, Entity, Focusable, FontWeight, ScrollHandle, Stateful,
+    Window, div, prelude::*, px,
 };
 use std::rc::Rc;
 use std::time::Duration;
@@ -155,7 +155,7 @@ pub fn sync(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) {
             for (input, value) in texts {
                 input.update(cx, |i, cx| i.set_text(value, None, cx));
             }
-            ed.subject.read(cx).focus(window);
+            window.focus(&ed.subject.focus_handle(cx), cx);
         }
         (None, true) => {
             ed.form = None;

@@ -6,7 +6,7 @@ use crate::icons::{Icon, icon};
 use crate::oxide::{Oxide, tr};
 use crate::widgets::{self, ButtonKind};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Corner, Div, FontWeight, MouseButton, MouseDownEvent,
+    Anchor, AnyElement, ClipboardItem, Context, Div, FontWeight, MouseButton, MouseDownEvent,
     SharedString, Window, div, prelude::*, px,
 };
 use teams_core::{Action, Importance, MessageView, ReceiptView};
@@ -426,7 +426,7 @@ fn actions(
                 .when(more_open, |d| {
                     let close = cx.listener(|this, _: &(), _, cx| this.close_popup(cx));
                     d.child(widgets::popover(
-                        Corner::TopLeft,
+                        Anchor::TopLeft,
                         div().flex().flex_col().children(items),
                         &theme,
                         move |w, cx| close(&(), w, cx),

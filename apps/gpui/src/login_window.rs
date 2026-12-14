@@ -183,10 +183,14 @@ pub fn open(this: &mut Oxide, url: String, cx: &mut Context<Oxide>) {
             },
             move |window, cx| cx.new(|_| LoginView::new(window, &url, events)),
         );
-        match opened {
-            Ok(handle) => this.ui.login.window = Some(handle),
-            Err(_) => this.send(Action::LoginCancelled),
-        }
+        cx.spawn(async move |oxide, cx| {
+            let opened = opened.await;
+            let _ = oxide.update(cx, |this, _| match opened {
+                Ok(handle) => this.ui.login.window = Some(handle),
+                Err(_) => this.send(Action::LoginCancelled),
+            });
+        })
+        .detach();
     }
 }
 

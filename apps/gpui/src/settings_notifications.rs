@@ -251,7 +251,7 @@ fn pause_menu(this: &mut Oxide, cx: &mut Context<Oxide>) -> AnyElement {
                     cx.notify();
                 })),
             );
-        let pop = controls::popover(this, PAUSE_KEY, gpui::Corner::TopRight, menu, cx);
+        let pop = controls::popover(this, PAUSE_KEY, gpui::Anchor::TopRight, menu, cx);
         container = container.child(div().absolute().top_full().right_0().child(pop));
     }
     container.into_any_element()

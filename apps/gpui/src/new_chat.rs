@@ -4,7 +4,9 @@ use crate::icons::Icon;
 use crate::input::{InputEvent, TextInput};
 use crate::oxide::{Oxide, tr};
 use crate::widgets::{self, ButtonKind};
-use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Entity, Focusable, FontWeight, SharedString, Window, div, prelude::*, px,
+};
 use teams_core::{Action, AvatarShape, NewChatView};
 
 pub struct Ui {
@@ -69,7 +71,7 @@ pub fn screen(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) ->
             ui.open = true;
             ui.query_echo.reset();
             ui.title_echo.reset();
-            ui.query.read(cx).focus(window);
+            window.focus(&ui.query.focus_handle(cx), cx);
         }
         let (query, title) = (ui.query.clone(), ui.title.clone());
         ui.query_echo.incoming(&dialog.query, &query, cx);

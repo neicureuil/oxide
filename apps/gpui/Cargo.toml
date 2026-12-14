@@ -12,13 +12,14 @@ path = "src/main.rs"
 
 [dependencies]
 teams-core = { path = "../../crates/teams-core" }
-# Shaders compiled at launch: building needs no Metal Toolchain (an optional Xcode download).
-gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+gpui = "0.3.0"
+# Shaders compiled at launch: building needs no Metal Toolchain (an optional Xcode download); font-kit is the macOS text system.
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "font-kit"] }
 futures = "0.3"
 # Picker pictures from public CDNs, over kept-alive connections.
 reqwest = { workspace = true, features = ["blocking"] }
 # The Microsoft sign-in page in a native web view (WKWebView, WebView2, WebKitGTK).
-wry = "0.57"
+wry = "0.58"
 # Phosphor Icons (MIT), the app's icons on every platform.
 phosphor-svgs = { version = "=0.6.0-pre.3", default-features = false, features = ["str"] }
 serde = { workspace = true }
@@ -44,6 +45,9 @@ objc2-avf-audio = { version = "0.3", default-features = false, features = ["std"
 objc2-quick-look-ui = { version = "0.3", default-features = false, features = ["std", "QLPreviewPanel", "QLPreviewItem", "objc2-app-kit"] }
 # Video frames for GPUI's `surface` (CVPixelBuffer), as gpui itself takes them; AVFoundation's device tests.
 core-video = "0.4"
+# The same buffers as gpui 0.3's `surface` takes them (objc2 types).
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }
 core-foundation = "0.10"
 
 [features]
@@ -60,4 +64,4 @@ windows-registry = "0.5"
 embed-resource = "3"
 
 [dev-dependencies]
-gpui = { version = "0.2.2", features = ["runtime_shaders", "test-support"] }
+gpui = { version = "0.3.0", features = ["test-support"] }

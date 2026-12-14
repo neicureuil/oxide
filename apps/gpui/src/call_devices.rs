@@ -7,7 +7,7 @@ use crate::media_tester::{self, CameraPreview, Owner};
 use crate::oxide::{Oxide, tr, trf};
 use crate::widgets::{self, ButtonKind};
 use gpui::{
-    AnyElement, Context, Corner, FontWeight, PathPromptOptions, Window, div, prelude::*, px,
+    Anchor, AnyElement, Context, FontWeight, PathPromptOptions, Window, div, prelude::*, px,
 };
 use std::time::{Duration, Instant};
 use teams_core::{Action, CallAction};
@@ -228,7 +228,7 @@ pub fn picker(
     let menu = open.then(|| {
         let items = menu_items(this, kind, settings, &key, cx);
         widgets::popover(
-            Corner::TopLeft,
+            Anchor::TopLeft,
             div().max_h(px(320.)).children(items),
             &theme,
             {

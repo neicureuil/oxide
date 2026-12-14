@@ -7,7 +7,7 @@ use crate::input::{InputEvent, TextInput, field};
 use crate::oxide::{Oxide, tr};
 use crate::widgets;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, Subscription, Window, div, prelude::*, px,
+    AnyElement, Context, Entity, Focusable, FontWeight, Subscription, Window, div, prelude::*, px,
     uniform_list,
 };
 use std::ops::Range;
@@ -284,7 +284,7 @@ fn gifs(this: &mut Oxide, cx: &mut Context<Oxide>) -> AnyElement {
                                         action: GifsAction::SendGif { url: url.clone() },
                                     });
                                     this.close_popup(cx);
-                                    this.ui.composer.input.read(cx).focus(window);
+                                    window.focus(&this.ui.composer.input.focus_handle(cx), cx);
                                 })),
                         );
                     }
@@ -425,7 +425,7 @@ fn stickers(this: &mut Oxide, cx: &mut Context<Oxide>) -> AnyElement {
                                         action: GifsAction::SendSticker { id: id.clone() },
                                     });
                                     this.close_popup(cx);
-                                    this.ui.composer.input.read(cx).focus(window);
+                                    window.focus(&this.ui.composer.input.focus_handle(cx), cx);
                                 })),
                         );
                     }

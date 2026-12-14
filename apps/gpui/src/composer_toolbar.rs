@@ -7,8 +7,8 @@ use crate::oxide::{Oxide, tr};
 use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind};
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, SharedString, Stateful, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Entity, Focusable, FontWeight, SharedString, Stateful, Subscription,
+    Window, div, prelude::*, px,
 };
 use teams_core::{ComposerBlock, ComposerFormat};
 
@@ -65,7 +65,7 @@ fn change(
 ) {
     let input = input(this);
     input.update(cx, |i, cx| {
-        i.focus(window);
+        i.focus(window, cx);
         i.change_format(paragraphs, transform, cx);
     });
     this.close_popup(cx);
@@ -147,7 +147,7 @@ pub fn request_link(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxid
     title.update(cx, |t, cx| t.set_text(selected, None, cx));
     url.update(cx, |u, cx| {
         u.set_text(link, None, cx);
-        u.focus(window);
+        u.focus(window, cx);
     });
     this.popup = Some(LINK.into());
     cx.notify();
@@ -155,7 +155,7 @@ pub fn request_link(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxid
 
 fn close_link(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) {
     this.close_popup(cx);
-    input(this).read(cx).focus(window);
+    window.focus(&input(this).focus_handle(cx), cx);
 }
 
 /// An http(s) address with a host, or a mailto with an address.
@@ -193,7 +193,7 @@ fn insert_link(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) {
     this.close_popup(cx);
     let input = input(this);
     input.update(cx, |i, cx| {
-        i.focus(window);
+        i.focus(window, cx);
         let chosen = if title.is_empty() { url.clone() } else { title };
         let selection = i.selection();
         if chosen != i.text()[selection.clone()] {
@@ -210,7 +210,7 @@ fn insert_rule(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) {
     this.close_popup(cx);
     let input = input(this);
     input.update(cx, |i, cx| {
-        i.focus(window);
+        i.focus(window, cx);
         let start = i.selection().start;
         let prefix = if start > 0 && !i.text()[..start].ends_with('\n') {
             "\n"
@@ -725,7 +725,7 @@ pub fn toolbar(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) -
                     |this, w, cx| {
                         this.close_popup(cx);
                         input(this).update(cx, |i, cx| {
-                            i.focus(w);
+                            i.focus(w, cx);
                             i.undo(cx)
                         });
                     },
@@ -739,7 +739,7 @@ pub fn toolbar(this: &mut Oxide, window: &mut Window, cx: &mut Context<Oxide>) -
                     |this, w, cx| {
                         this.close_popup(cx);
                         input(this).update(cx, |i, cx| {
-                            i.focus(w);
+                            i.focus(w, cx);
                             i.redo(cx)
                         });
                     },
