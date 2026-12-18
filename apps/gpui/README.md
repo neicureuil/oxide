@@ -32,10 +32,10 @@ DEMO=1 PROFILE=dev ./scripts/build-gpui-app.sh       # quick bundle with the dem
 - **Calls** run on our own media engine, `crates/teams-media` (libwebrtc), called directly from Rust: the same engine as the SwiftUI app, on macOS, Windows and Linux. Local recordings are `.m4a` on macOS and `.wav` elsewhere.
 
 ## Releases
-The workflow `.github/workflows/release-gpui.yml` ("Release GPUI" in the Actions tab) builds the app for a version and attaches it to that version's GitHub release, next to the SwiftUI app's `Oxide-<version>.zip`: Run workflow, give the version, tick Windows ARM64 and/or macOS ARM64.
+The workflow `.github/workflows/release-gpui.yml` ("Release GPUI" in the Actions tab) builds the app for a version and attaches it to that version's GitHub release, next to the SwiftUI app's `Oxide-<version>.zip`: Run workflow, give the version, tick Windows x64, Windows ARM64 and/or macOS ARM64.
 - If the tag is new, the version is bumped on a `release/vX.Y.Z` branch, tagged, and merged back into the branch the workflow ran on (as `release.yml` does with main). If it exists, this branch is built at that version.
 - The release is created as a draft when missing; otherwise the files are added to it. `release.yml` does the same, so either can run first.
-- Files, named like the SwiftUI app's `Oxide-<version>.zip`: `Oxide-gpui-<version>-windows-arm64.zip` holding `Oxide.exe`, and `Oxide-gpui-<version>-macos-arm64.zip` holding `Oxide.app` (signed ad hoc, bundle id `fr.neicureuil.oxide.gpui`). The SwiftUI app's updater, in versions already installed, takes a release's first `.zip`: `release.yml` uploads the GPUI zips again after its own so they're listed after it, and that updater refuses an app with another bundle id anyway.
+- Files, named like the SwiftUI app's `Oxide-<version>.zip`: `Oxide-gpui-<version>-windows-x64.zip` and `Oxide-gpui-<version>-windows-arm64.zip` holding `Oxide.exe`, and `Oxide-gpui-<version>-macos-arm64.zip` holding `Oxide.app` (signed ad hoc, bundle id `fr.neicureuil.oxide.gpui`). The SwiftUI app's updater, in versions already installed, takes a release's first `.zip`: `release.yml` uploads the GPUI zips again after its own so they're listed after it, and that updater refuses an app with another bundle id anyway.
 - Settings › Check for updates offers a version only when its release has this system's file, and downloads it; the app doesn't replace itself yet.
 
 Windows is built on Windows (GPUI compiles its DirectX shaders with the SDK's `fxc.exe`), macOS on a Mac.

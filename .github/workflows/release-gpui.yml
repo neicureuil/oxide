@@ -14,6 +14,10 @@ on:
         description: Version to release, without the v (e.g. 0.12.0)
         type: string
         required: true
+      windows-x64:
+        description: Windows x64
+        type: boolean
+        default: true
       windows-arm64:
         description: Windows ARM64
         type: boolean
@@ -44,10 +48,12 @@ jobs:
       - name: Pick the targets
         id: targets
         env:
+          WINDOWS_X64: ${{ inputs.windows-x64 }}
           WINDOWS_ARM64: ${{ inputs.windows-arm64 }}
           MACOS_ARM64: ${{ inputs.macos-arm64 }}
         run: |
-          picked=$(jq -nc --arg w "$WINDOWS_ARM64" --arg m "$MACOS_ARM64" '[
+          picked=$(jq -nc --arg x "$WINDOWS_X64" --arg w "$WINDOWS_ARM64" --arg m "$MACOS_ARM64" '[
+            {"name":"windows-x64","os":"windows-latest","target":"x86_64-pc-windows-msvc","on":$x},
             {"name":"windows-arm64","os":"windows-11-arm","target":"aarch64-pc-windows-msvc","on":$w},
             {"name":"macos-arm64","os":"macos-26","target":"aarch64-apple-darwin","on":$m}
           ] | map(select(.on == "true") | del(.on))')
